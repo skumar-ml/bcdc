@@ -1894,6 +1894,10 @@ class CheckOutWebflow {
 		var coreInput = document.getElementById("core_product_price");
 		var ach = coreInput ? parseFloat(String(coreInput.value).replace(/,/g, "")) : 0;
 		if (ach > 0) this._pageAchDollars = ach;
+		var card = this.memberData && this.memberData.cardAmount
+			? parseFloat(String(this.memberData.cardAmount).replace(/,/g, ""))
+			: 0;
+		if (card > 0) this._pageCardDollars = card;
 	}
 
 	// Sub-session leaves use oneWeek*; two-week mains keep the page price.
@@ -1907,10 +1911,13 @@ class CheckOutWebflow {
 			);
 			return;
 		}
-		// achPrice was saved equal to oneWeek* — don't drop the CMS two-week price.
+		// achPrice was saved equal to oneWeek*. A two-week click has to put the page price back.
 		var collapsed = this._oneWeekAchDollars > 0
 			&& Math.abs(this._fullCatalogAchDollars - this._oneWeekAchDollars) < 0.01;
 		if (collapsed && this._pageAchDollars > this._fullCatalogAchDollars) {
+			var pageCard = this._pageCardDollars > 0 ? this._pageCardDollars : 0;
+			this._applyDisplayedCatalogAmounts(this._pageAchDollars, pageCard);
+			if (!(pageCard > 0)) this._catalogCardDollars = 0;
 			return;
 		}
 		if (this._fullCatalogAchDollars > 0) {
