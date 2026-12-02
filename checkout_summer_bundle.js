@@ -36,10 +36,77 @@ class CheckOutWebflow {
 	constructor(apiBaseUrl, memberData) {
 		this.baseUrl = apiBaseUrl;
 		this.memberData = memberData;
+		// Full / two-week cents→dollars from getSummerSessionDetails.
+		this._catalogAchDollars = 0;
+		this._catalogCardDollars = 0;
+		// Optional one-week amounts for Session N sub-session leaves.
+		this._oneWeekAchDollars = 0;
+		this._oneWeekCardDollars = 0;
 		this.renderPortalData();
 		this.displaySupplementaryProgram();
 		this.updatePriceForCardPayment()
 		
+	}
+
+	// Mongo cents → dollars; null when missing so CMS amounts stay put.
+	_catalogCentsToDollars(cents) {
+		var n = parseInt(cents, 10);
+		if (isNaN(n) || n <= 0) return null;
+		return n / 100;
+	}
+
+	_formatCatalogDisplayAmount(dollars) {
+		return this.numberWithCommas
+			? this.numberWithCommas(dollars.toFixed(2))
+			: dollars.toFixed(2);
+	}
+
+	// Paint memberData + core price DOM from ACH/card dollar amounts.
+	_applyDisplayedCatalogAmounts(achDollars, cardDollars) {
+		if (!(achDollars > 0)) return;
+		this.memberData.achAmount = String(achDollars);
+		if (cardDollars > 0) this.memberData.cardAmount = String(cardDollars);
+		var formatted = this._formatCatalogDisplayAmount(achDollars);
+		var coreInput = document.getElementById("core_product_price");
+		if (coreInput) coreInput.value = formatted;
+		document.querySelectorAll("[data-stripe='totalDepositPrice']").forEach(function (el) {
+			el.innerHTML = "$" + formatted;
+			el.setAttribute("data-stripe-price", formatted);
+		});
+		var grayElem = document.querySelector(".current-price-gray");
+		if (grayElem) grayElem.innerHTML = "$" + formatted;
+		var totalAmountInput = document.getElementById("totalAmount");
+		if (totalAmountInput) totalAmountInput.value = String(achDollars);
+	}
+
+	// Cache full + optional one-week prices from getSummerSessionDetails.
+	applySummerCatalogPrices(apiData) {
+		var achDollars = this._catalogCentsToDollars(apiData && apiData.achPrice);
+		if (achDollars == null) return;
+		this._catalogAchDollars = achDollars;
+		var cardDollars = this._catalogCentsToDollars(apiData && apiData.cardPrice);
+		if (cardDollars != null) this._catalogCardDollars = cardDollars;
+		var oneWeekAch = this._catalogCentsToDollars(apiData && apiData.oneWeekAchPrice);
+		this._oneWeekAchDollars = oneWeekAch != null ? oneWeekAch : 0;
+		var oneWeekCard = this._catalogCentsToDollars(apiData && apiData.oneWeekCardPrice);
+		this._oneWeekCardDollars = oneWeekCard != null ? oneWeekCard : 0;
+		this._applyDisplayedCatalogAmounts(achDollars, cardDollars);
+	}
+
+	// Sub-session leaves use oneWeek* when set; mains keep full program prices.
+	applyPricesForSelectedSession(sessionProData) {
+		var isLeaf = sessionProData && sessionProData.parentSummerSessionId != null
+			&& sessionProData.parentSummerSessionId !== "";
+		if (isLeaf && this._oneWeekAchDollars > 0) {
+			this._applyDisplayedCatalogAmounts(
+				this._oneWeekAchDollars,
+				this._oneWeekCardDollars > 0 ? this._oneWeekCardDollars : this._catalogCardDollars
+			);
+			return;
+		}
+		if (this._catalogAchDollars > 0) {
+			this._applyDisplayedCatalogAmounts(this._catalogAchDollars, this._catalogCardDollars);
+		}
 	}
 
 	// Displays summer session data with checkboxes
@@ -91,6 +158,8 @@ class CheckOutWebflow {
 		checkboxS.addEventListener('change', function () {
 			var locationSessionError = document.getElementById('locationSessionError');
 			locationSessionError.style.display = 'none';
+			// Swap full vs one-week catalog amounts when the leaf under Session N is picked.
+			$this.applyPricesForSelectedSession(sessionProData);
 			$this.updateLocation(sessionProData);
 
 		});
@@ -264,7 +333,6 @@ class CheckOutWebflow {
 			"gender": studentGender.value,
 			"prevStudent": prevStudent.value,
 			// "locationId": (fort_lee_location.checked) ? 2 : 1,
-			// "summerSessionId": parseInt(summerSessionId),
 			"programId": this.memberData.programId,
 			"successUrl": "https://www.bergendebate.com/payment-confirmation?type=Summer&programName=" + this.memberData.programName,
 			//"successUrl":"https://www.bergendebate.com/members/"+this.webflowMemberId,
@@ -273,6 +341,11 @@ class CheckOutWebflow {
 			"achAmount": parseFloat(this.memberData.achAmount.replace(/,/g, '')),
 			"cardAmount": parseFloat(this.memberData.cardAmount.replace(/,/g, '')),
 			"utm_source": (localUtmSource != null) ? localUtmSource : "null"
+		}
+		// When a session is already checked, charge oneWeek* cents for sub-session leaves.
+		var checkedSession = document.querySelector('input[name = checkbox]:checked');
+		if (checkedSession && checkedSession.value) {
+			data.summerSessionId = parseInt(checkedSession.value, 10);
 		}
 
 
@@ -688,6 +761,8 @@ class CheckOutWebflow {
 			// API call
 			const data = await this.fetchData('getSummerSessionDetails?programId=' + this.memberData.programId);
 			console.log('data', data);
+			// Full + optional one-week catalog cents for session-aware display.
+			this.applySummerCatalogPrices(data);
 			// Display summer session
 			this.displaySessionsData(data)
 			// Setup back button for browser and stripe checkout page
