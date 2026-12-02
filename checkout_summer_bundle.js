@@ -101,6 +101,11 @@ class CheckOutWebflow {
 		// Dollars from getSummerSessionDetails achPrice/cardPrice (cents / 100).
 		this._catalogAchDollars = 0;
 		this._catalogCardDollars = 0;
+		// Keep full-program amounts so session toggles can swap back from one-week.
+		this._fullCatalogAchDollars = 0;
+		this._fullCatalogCardDollars = 0;
+		this._oneWeekAchDollars = 0;
+		this._oneWeekCardDollars = 0;
 		// Wipe stale checkout localStorage if the user just came back from a
 		// successful Stripe payment (referrer = /payment-confirmation). Must
 		// run before any localStorage reads so the form doesn't prefill old
@@ -152,8 +157,13 @@ class CheckOutWebflow {
 	// Displays summer session data with checkboxes
 	displaySessionsData(data) {
 		var summerSessionData = data.summerSessionData;
-		// sort by summerSessionId
-		summerSessionData.sort((a, b) => a.summerSessionId - b.summerSessionId);
+		// Parent first, then leaf id — keeps Session 1 full-block next to its one-week leaves.
+		summerSessionData.sort((a, b) => {
+			var aParent = a.parentSummerSessionId != null ? Number(a.parentSummerSessionId) : Number(a.summerSessionId);
+			var bParent = b.parentSummerSessionId != null ? Number(b.parentSummerSessionId) : Number(b.summerSessionId);
+			if (aParent !== bParent) return aParent - bParent;
+			return Number(a.summerSessionId) - Number(b.summerSessionId);
+		});
 		this.$sessionData = summerSessionData;
 		// Getting main dom elment object to add summer session list with checkbox
 		var sessionList = document.getElementById('checkout_session_data');
@@ -196,6 +206,8 @@ class CheckOutWebflow {
 				card.classList.remove('core-product-selected');
 			});
 			coreProductContainer.classList.add('core-product-selected');
+			// Swap full vs one-week catalog amounts when a Session N leaf is picked.
+			$this.applyPricesForSelectedSession(sessionProData);
 			$this.updateLocation(sessionProData);
 
 		});
@@ -216,12 +228,19 @@ class CheckOutWebflow {
 		// Creating heading for summer session heading
 		var coreProductTitle = creEl('div', 'core-product-title')
 		var h1 = creEl('h1', 'core-product-title-text')
-		h1.innerHTML = sessionProData.summerSessionName;
+		// Prefer API displaySessionName; fall back so older responses still brand under Session 1.
+		if (sessionProData.displaySessionName) {
+			h1.innerHTML = sessionProData.displaySessionName;
+		} else if (sessionProData.parentSummerSessionId != null && sessionProData.parentSessionName) {
+			h1.innerHTML = sessionProData.parentSessionName + ' → ' + sessionProData.summerSessionName;
+		} else {
+			h1.innerHTML = sessionProData.summerSessionName;
+		}
 		var div = creEl('div', 'core-product-title-subtext')
 		const startDate = new Date(sessionProData.startDate)
 		const endDate = new Date(sessionProData.endDate)
 		const month = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-		div.innerHTML = month[startDate.getMonth()]  + ' ' + startDate.getDate() + ', ' + startDate.getFullYear() + ' - ' + month[endDate.getMonth()] + ' ' + endDate.getDate() + ', ' + startDate.getFullYear();
+		div.innerHTML = month[startDate.getMonth()]  + ' ' + startDate.getDate() + ', ' + startDate.getFullYear() + ' - ' + month[endDate.getMonth()] + ' ' + endDate.getDate() + ', ' + endDate.getFullYear();
 
 		coreProductTitle.prepend(h1, div)
 
@@ -1140,7 +1159,11 @@ class CheckOutWebflow {
 			"cardAmount": Math.round(parseFloat(requestCardAmount || 0) * 100),
 			"utm_source": (localUtmSource != null) ? localUtmSource : "null"
 		}
-
+		// When a session is already checked, charge oneWeek* cents for sub-session leaves.
+		var checkedSession = document.querySelector('input[name = checkbox]:checked');
+		if (checkedSession && checkedSession.value) {
+			data.summerSessionId = parseInt(checkedSession.value, 10);
+		}
 
 		var $this = this;
 		return new Promise(function (resolve) {
@@ -1794,16 +1817,11 @@ class CheckOutWebflow {
 		}
 	}
 
-	// Overwrite Webflow CMS cart price with summer_program_details cents.
-	applySummerCatalogPrices(apiData) {
-		var achDollars = this._catalogCentsToDollars(apiData && apiData.achPrice);
-		if (achDollars == null) return;
-		this._catalogAchDollars = achDollars;
-		var cardDollars = this._catalogCentsToDollars(apiData && apiData.cardPrice);
-		if (cardDollars != null) this._catalogCardDollars = cardDollars;
-
+	// Paint memberData + core price DOM from ACH/card dollar amounts.
+	_applyDisplayedCatalogAmounts(achDollars, cardDollars) {
+		if (!(achDollars > 0)) return;
 		this.memberData.achAmount = String(achDollars);
-		if (cardDollars != null) this.memberData.cardAmount = String(cardDollars);
+		if (cardDollars > 0) this.memberData.cardAmount = String(cardDollars);
 
 		var formatted = this._formatCatalogDisplayAmount(achDollars);
 		var coreInput = document.getElementById("core_product_price");
@@ -1819,7 +1837,47 @@ class CheckOutWebflow {
 		var totalAmountInput = document.getElementById("totalAmount");
 		if (totalAmountInput) totalAmountInput.value = String(achDollars);
 
+		this._catalogAchDollars = achDollars;
+		if (cardDollars > 0) this._catalogCardDollars = cardDollars;
 		this._syncCoreDataFromCatalog();
+	}
+
+	// Sub-session leaves use oneWeek* when set; mains keep full program prices.
+	applyPricesForSelectedSession(sessionProData) {
+		var isLeaf = sessionProData && sessionProData.parentSummerSessionId != null
+			&& sessionProData.parentSummerSessionId !== "";
+		if (isLeaf && this._oneWeekAchDollars > 0) {
+			this._applyDisplayedCatalogAmounts(
+				this._oneWeekAchDollars,
+				this._oneWeekCardDollars > 0 ? this._oneWeekCardDollars : this._fullCatalogCardDollars
+			);
+			return;
+		}
+		if (this._fullCatalogAchDollars > 0) {
+			this._applyDisplayedCatalogAmounts(
+				this._fullCatalogAchDollars,
+				this._fullCatalogCardDollars
+			);
+		}
+	}
+
+	// Overwrite Webflow CMS cart price with summer_program_details cents.
+	applySummerCatalogPrices(apiData) {
+		var achDollars = this._catalogCentsToDollars(apiData && apiData.achPrice);
+		if (achDollars == null) return;
+		this._fullCatalogAchDollars = achDollars;
+		this._catalogAchDollars = achDollars;
+		var cardDollars = this._catalogCentsToDollars(apiData && apiData.cardPrice);
+		if (cardDollars != null) {
+			this._fullCatalogCardDollars = cardDollars;
+			this._catalogCardDollars = cardDollars;
+		}
+		var oneWeekAch = this._catalogCentsToDollars(apiData && apiData.oneWeekAchPrice);
+		this._oneWeekAchDollars = oneWeekAch != null ? oneWeekAch : 0;
+		var oneWeekCard = this._catalogCentsToDollars(apiData && apiData.oneWeekCardPrice);
+		this._oneWeekCardDollars = oneWeekCard != null ? oneWeekCard : 0;
+
+		this._applyDisplayedCatalogAmounts(achDollars, cardDollars);
 	}
 
 	// Reset Deposit (Due Now) and payment totals after Chrome back from Stripe.
