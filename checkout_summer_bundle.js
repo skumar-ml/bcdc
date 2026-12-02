@@ -1225,7 +1225,8 @@ class CheckOutWebflow {
 						return;
 					}
 
-					if (responseText && responseText.success) {
+					// success or a checkoutId — a null 200 body used to stop Next with no message.
+					if (responseText && (responseText.success || responseText.checkoutId)) {
 
 						$this.$checkoutData = responseText;
 
@@ -1238,6 +1239,7 @@ class CheckOutWebflow {
 						return;
 					}
 
+					$this.showWarningMessage($this._checkoutErrorMessage(responseText));
 					resetProcessingBtn();
 					resolve(false);
 				});
@@ -1886,7 +1888,15 @@ class CheckOutWebflow {
 		this._syncCoreDataFromCatalog();
 	}
 
-	// Sub-session leaves use oneWeek* when set; mains keep full program prices.
+	// Page price before any session pick — Webflow CMS two-week amount.
+	_rememberPagePrice() {
+		if (this._pageAchDollars > 0) return;
+		var coreInput = document.getElementById("core_product_price");
+		var ach = coreInput ? parseFloat(String(coreInput.value).replace(/,/g, "")) : 0;
+		if (ach > 0) this._pageAchDollars = ach;
+	}
+
+	// Sub-session leaves use oneWeek*; two-week mains keep the page price.
 	applyPricesForSelectedSession(sessionProData) {
 		var isLeaf = sessionProData && sessionProData.parentSummerSessionId != null
 			&& sessionProData.parentSummerSessionId !== "";
@@ -1897,6 +1907,12 @@ class CheckOutWebflow {
 			);
 			return;
 		}
+		// achPrice was saved equal to oneWeek* — don't drop the CMS two-week price.
+		var collapsed = this._oneWeekAchDollars > 0
+			&& Math.abs(this._fullCatalogAchDollars - this._oneWeekAchDollars) < 0.01;
+		if (collapsed && this._pageAchDollars > this._fullCatalogAchDollars) {
+			return;
+		}
 		if (this._fullCatalogAchDollars > 0) {
 			this._applyDisplayedCatalogAmounts(
 				this._fullCatalogAchDollars,
@@ -1905,25 +1921,20 @@ class CheckOutWebflow {
 		}
 	}
 
-	// Overwrite Webflow CMS cart price with summer_program_details cents.
+	// Store Mongo cents. Do not paint until a one-week leaf is selected.
 	applySummerCatalogPrices(apiData) {
+		this._rememberPagePrice();
 		var achDollars = this._catalogCentsToDollars(apiData && apiData.achPrice);
 		if (achDollars == null) return;
 		this._fullCatalogAchDollars = achDollars;
-		this._catalogAchDollars = achDollars;
 		var cardDollars = this._catalogCentsToDollars(apiData && apiData.cardPrice);
-		if (cardDollars != null) {
-			this._fullCatalogCardDollars = cardDollars;
-			this._catalogCardDollars = cardDollars;
-		}
+		if (cardDollars != null) this._fullCatalogCardDollars = cardDollars;
 		var oneWeekAch = this._catalogCentsToDollars(apiData && apiData.oneWeekAchPrice);
 		this._oneWeekAchDollars = oneWeekAch != null ? oneWeekAch : 0;
 		var oneWeekCard = this._catalogCentsToDollars(apiData && apiData.oneWeekCardPrice);
 		this._oneWeekCardDollars = oneWeekCard != null ? oneWeekCard : 0;
 		this._programWeekLength = apiData && apiData.weekLength ? String(apiData.weekLength) : "";
-
-		// Always paint Mongo cents over the CMS $1,145 — waiting for session click left the wrong price up.
-		this._applyDisplayedCatalogAmounts(achDollars, cardDollars);
+		// Leave the CMS price on screen. Session select swaps in one-week cents.
 	}
 
 	// Reset Deposit (Due Now) and payment totals after Chrome back from Stripe.
