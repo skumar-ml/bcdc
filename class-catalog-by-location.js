@@ -828,7 +828,12 @@ Are there any dependent JS files: No — expects getMemberstackToken/window.BDC_
   }
 
   function fillSessionRow(sessionEl, session) {
-    setTextIfFound(sessionEl, ".summer-offering-session-text", session.summerSessionName || "");
+    // Prefer Parent → Leaf when the API sends displaySessionName for sub-sessions.
+    setTextIfFound(
+      sessionEl,
+      ".summer-offering-session-text",
+      session.displaySessionName || session.summerSessionName || ""
+    );
     setTextIfFound(sessionEl, ".session-timing-text", formatDateRange(session.startDate, session.endDate));
     setTextIfFound(sessionEl, ".summer-week-text", formatWeeks(session.startDate, session.endDate));
   }

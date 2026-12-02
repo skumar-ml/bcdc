@@ -152,8 +152,13 @@ class CheckOutWebflow {
 	// Displays summer session data with checkboxes
 	displaySessionsData(data) {
 		var summerSessionData = data.summerSessionData;
-		// sort by summerSessionId
-		summerSessionData.sort((a, b) => a.summerSessionId - b.summerSessionId);
+		// Parent first, then leaf id — keeps Session 1 full-block next to its one-week leaves.
+		summerSessionData.sort((a, b) => {
+			var aParent = a.parentSummerSessionId != null ? Number(a.parentSummerSessionId) : Number(a.summerSessionId);
+			var bParent = b.parentSummerSessionId != null ? Number(b.parentSummerSessionId) : Number(b.summerSessionId);
+			if (aParent !== bParent) return aParent - bParent;
+			return Number(a.summerSessionId) - Number(b.summerSessionId);
+		});
 		this.$sessionData = summerSessionData;
 		// Getting main dom elment object to add summer session list with checkbox
 		var sessionList = document.getElementById('checkout_session_data');
@@ -187,6 +192,7 @@ class CheckOutWebflow {
 		if (!i) {
 			//this.updateLocation(sessionProData);
 		}
+		// Leaf summerSessionId is what checkout / caps / payments already key on.
 		checkboxS.value = sessionProData.summerSessionId;
 		checkboxS.setAttribute('data-name', 'Checkbox')
 		checkboxS.addEventListener('change', function () {
@@ -216,12 +222,19 @@ class CheckOutWebflow {
 		// Creating heading for summer session heading
 		var coreProductTitle = creEl('div', 'core-product-title')
 		var h1 = creEl('h1', 'core-product-title-text')
-		h1.innerHTML = sessionProData.summerSessionName;
+		// Prefer API displaySessionName; fall back so older responses still brand under Session 1.
+		if (sessionProData.displaySessionName) {
+			h1.innerHTML = sessionProData.displaySessionName;
+		} else if (sessionProData.parentSummerSessionId != null && sessionProData.parentSessionName) {
+			h1.innerHTML = sessionProData.parentSessionName + ' → ' + sessionProData.summerSessionName;
+		} else {
+			h1.innerHTML = sessionProData.summerSessionName;
+		}
 		var div = creEl('div', 'core-product-title-subtext')
 		const startDate = new Date(sessionProData.startDate)
 		const endDate = new Date(sessionProData.endDate)
 		const month = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-		div.innerHTML = month[startDate.getMonth()]  + ' ' + startDate.getDate() + ', ' + startDate.getFullYear() + ' - ' + month[endDate.getMonth()] + ' ' + endDate.getDate() + ', ' + startDate.getFullYear();
+		div.innerHTML = month[startDate.getMonth()]  + ' ' + startDate.getDate() + ', ' + startDate.getFullYear() + ' - ' + month[endDate.getMonth()] + ' ' + endDate.getDate() + ', ' + endDate.getFullYear();
 
 		coreProductTitle.prepend(h1, div)
 
