@@ -891,7 +891,16 @@ Are there any dependent JS files: No — expects getMemberstackToken/window.BDC_
 
     try {
       const apiData = await fetchData(SUMMER_OFFERING_ENDPOINT);
-      const rawPrograms = Array.isArray(apiData.summerOfferingData) ? apiData.summerOfferingData : [];
+      // New shape: { "one-week": [...], "two-week": [...] }. Older flat arrays still work.
+      const offering = apiData.summerOfferingData;
+      let rawPrograms = [];
+      if (Array.isArray(offering)) {
+        rawPrograms = offering;
+      } else if (offering && typeof offering === "object") {
+        rawPrograms = []
+          .concat(Array.isArray(offering["two-week"]) ? offering["two-week"] : [])
+          .concat(Array.isArray(offering["one-week"]) ? offering["one-week"] : []);
+      }
       const programs = sortProgramsByOrder(rawPrograms);
 
       programs.forEach((program) => {
