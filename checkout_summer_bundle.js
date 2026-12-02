@@ -2607,7 +2607,7 @@ class CheckOutWebflow {
           index === self.findIndex((obj) => obj.upsellProgramId === item.upsellProgramId)
         );
       } else {
-        console.error("Supplementary program data is empty or not available.");
+        // Model UN / August Intensive often have no summer upsells — hide quietly.
         this.hideUpsellModalAndData();
       }
     }
