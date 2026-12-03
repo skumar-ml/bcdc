@@ -851,7 +851,12 @@ Are there any dependent JS files: No — expects getMemberstackToken/window.BDC_
   }
 
   function fillSessionRow(sessionEl, session) {
-    setTextIfFound(sessionEl, ".summer-offering-session-text", session.summerSessionName || "");
+    // Prefer Parent → Leaf when the API sends displaySessionName for sub-sessions.
+    setTextIfFound(
+      sessionEl,
+      ".summer-offering-session-text",
+      session.displaySessionName || session.summerSessionName || ""
+    );
     setTextIfFound(sessionEl, ".session-timing-text", formatDateRange(session.startDate, session.endDate));
     setTextIfFound(sessionEl, ".summer-week-text", formatWeeks(session.startDate, session.endDate));
   }
@@ -937,6 +942,7 @@ Are there any dependent JS files: No — expects getMemberstackToken/window.BDC_
     try {
       const apiData = await fetchData(SUMMER_OFFERING_ENDPOINT);
       // Nested shape is a program array. Older one-week/two-week object is flattened.
+      // New shape: { "one-week": [...], "two-week": [...] }. Older flat arrays still work.
       const offering = apiData.summerOfferingData;
       let rawPrograms = [];
       if (Array.isArray(offering)) {
