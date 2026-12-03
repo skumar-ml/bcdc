@@ -861,16 +861,37 @@ Are there any dependent JS files: No — expects getMemberstackToken/window.BDC_
     setTextIfFound(sessionEl, ".summer-week-text", formatWeeks(session.startDate, session.endDate));
   }
 
-  // Clone the single .location-session-wapper template once per sessionDetails entry.
-  function renderSessions(cardEl, sessionDetails) {
+  // Nested API: mains in sessions[], one-week leaves in sessions[].subsessions[].
+  // Flatten so the existing single-row Webflow template can still render.
+  function flattenOfferingSessions(sessions) {
+    const rows = [];
+    (Array.isArray(sessions) ? sessions : []).forEach((session) => {
+      rows.push(session);
+      (Array.isArray(session.subsessions) ? session.subsessions : []).forEach((sub) => {
+        rows.push({
+          summerSessionName: sub.summerSessionName
+            ? `${session.summerSessionName || "Session"} → ${sub.summerSessionName}`
+            : sub.date || "",
+          startDate: sub.startDate,
+          endDate: sub.endDate,
+          summerSessionId: sub.summerSessionId,
+          location: sub.location,
+          leftSpot: sub.leftSpot,
+        });
+      });
+    });
+    return rows;
+  }
+
+  // Clone the single .location-session-wapper template once per session / subsession row.
+  function renderSessions(cardEl, sessions) {
     const grid = cardEl.querySelector(`.${GRID_CLASS}`);
     const templateSession = grid ? grid.querySelector(`.${SESSION_CLASS}`) : null;
     if (!grid || !templateSession) {
       return;
     }
 
-    const sessions = Array.isArray(sessionDetails) ? sessionDetails : [];
-    sessions.forEach((session) => {
+    flattenOfferingSessions(sessions).forEach((session) => {
       const sessionEl = templateSession.cloneNode(true);
       fillSessionRow(sessionEl, session);
       grid.appendChild(sessionEl);
@@ -883,7 +904,8 @@ Are there any dependent JS files: No — expects getMemberstackToken/window.BDC_
     setTextIfFound(cardEl, ".class-level-text", program.programName || "");
     setAllTextIfFound(cardEl, ".summer-timing-text", `Timing : ${program.timing || ""}`);
     setAllTextIfFound(cardEl, ".summer-grade-text", `Suggested Grades: ${program.suggest_grade || ""}`);
-    renderSessions(cardEl, program.sessionDetails);
+    // Prefer nested sessions[]; keep sessionDetails for older offering responses.
+    renderSessions(cardEl, program.sessions || program.sessionDetails);
 
     const registerBtn = cardEl.querySelector("#summer-register-btn");
     if (registerBtn) {
@@ -919,6 +941,7 @@ Are there any dependent JS files: No — expects getMemberstackToken/window.BDC_
 
     try {
       const apiData = await fetchData(SUMMER_OFFERING_ENDPOINT);
+      // Nested shape is a program array. Older one-week/two-week object is flattened.
       // New shape: { "one-week": [...], "two-week": [...] }. Older flat arrays still work.
       const offering = apiData.summerOfferingData;
       let rawPrograms = [];
