@@ -94,6 +94,8 @@ class CheckOutWebflow {
 	// tracks the core program from page load; only the on-screen price waits
 	// for an actual user interaction before updating.
 	_upsellInteracted = false;
+	// True after the parent picks a saved student card/dropdown (Edit Student Profile).
+	_editingExistingStudent = false;
 	// Initializes the checkout process with API URL and member data
 	constructor(apiBaseUrl, memberData) {
 		this.baseUrl = apiBaseUrl;
@@ -101,6 +103,11 @@ class CheckOutWebflow {
 		// Dollars from getSummerSessionDetails achPrice/cardPrice (cents / 100).
 		this._catalogAchDollars = 0;
 		this._catalogCardDollars = 0;
+		// Keep full-program amounts so session toggles can swap back from one-week.
+		this._fullCatalogAchDollars = 0;
+		this._fullCatalogCardDollars = 0;
+		this._oneWeekAchDollars = 0;
+		this._oneWeekCardDollars = 0;
 		// Wipe stale checkout localStorage if the user just came back from a
 		// successful Stripe payment (referrer = /payment-confirmation). Must
 		// run before any localStorage reads so the form doesn't prefill old
@@ -151,13 +158,29 @@ class CheckOutWebflow {
 
 	// Displays summer session data with checkboxes
 	displaySessionsData(data) {
-		var summerSessionData = data.summerSessionData;
+		var summerSessionData = data.summerSessionData || [];
 		// Parent first, then leaf id — keeps Session 1 full-block next to its one-week leaves.
 		summerSessionData.sort((a, b) => {
 			var aParent = a.parentSummerSessionId != null ? Number(a.parentSummerSessionId) : Number(a.summerSessionId);
 			var bParent = b.parentSummerSessionId != null ? Number(b.parentSummerSessionId) : Number(b.summerSessionId);
 			if (aParent !== bParent) return aParent - bParent;
 			return Number(a.summerSessionId) - Number(b.summerSessionId);
+		});
+		// Leaves sometimes have no inventory caps — borrow the parent's open locations so they stay selectable.
+		var locationsBySessionId = {};
+		summerSessionData.forEach(function (item) {
+			locationsBySessionId[item.summerSessionId] = Array.isArray(item.location) ? item.location : [];
+		});
+		summerSessionData.forEach(function (item) {
+			var locs = Array.isArray(item.location) ? item.location : [];
+			var hasSpot = locs.some(function (loc) { return loc && loc.leftSpot > 0; });
+			if (hasSpot) return;
+			var parentId = item.parentSummerSessionId;
+			if (parentId == null || parentId === "") return;
+			var parentLocs = locationsBySessionId[parentId] || [];
+			if (parentLocs.length) {
+				item.location = parentLocs.slice();
+			}
 		});
 		this.$sessionData = summerSessionData;
 		// Getting main dom elment object to add summer session list with checkbox
@@ -166,9 +189,9 @@ class CheckOutWebflow {
 		sessionList.innerHTML = "";
 		if (summerSessionData.length > 0) {
 			// filter summer inventory empty left spots: hide session only when ALL locations have no spots
-			var summerSessionData = summerSessionData.filter((item) => {
-				var hasAvailability = item.location.some((i) => i.leftSpot > 0)
-				return hasAvailability
+			summerSessionData = summerSessionData.filter((item) => {
+				var locs = Array.isArray(item.location) ? item.location : [];
+				return locs.some((i) => i && i.leftSpot > 0);
 			})
 
 			summerSessionData.forEach((sData, i) => {
@@ -192,16 +215,18 @@ class CheckOutWebflow {
 		if (!i) {
 			//this.updateLocation(sessionProData);
 		}
-		// Leaf summerSessionId is what checkout / caps / payments already key on.
 		checkboxS.value = sessionProData.summerSessionId;
 		checkboxS.setAttribute('data-name', 'Checkbox')
 		checkboxS.addEventListener('change', function () {
 			var locationSessionError = document.getElementById('locationSessionError');
-			locationSessionError.style.display = 'none';
+			if (locationSessionError) locationSessionError.style.display = 'none';
 			document.querySelectorAll('.core-session-container.core-product-container').forEach(function (card) {
 				card.classList.remove('core-product-selected');
 			});
 			coreProductContainer.classList.add('core-product-selected');
+			// Session pick is real user intent — allow visible catalog/one-week amounts to paint.
+			$this._upsellInteracted = true;
+			$this.applyPricesForSelectedSession(sessionProData);
 			$this.updateLocation(sessionProData);
 
 		});
@@ -476,6 +501,7 @@ class CheckOutWebflow {
 	// dropdown instead of an existing student.
 	_resetStudentFormForNewStudent() {
 		localStorage.removeItem('checkOutBasicData');
+		this._editingExistingStudent = false;
 		var studentFirstName = document.getElementById('Student-First-Name');
 		var studentLastName = document.getElementById('Student-Last-Name');
 		var studentEmail = document.getElementById('Student-Email');
@@ -580,6 +606,8 @@ class CheckOutWebflow {
 					prevStudent: selected.prevStudent ? selected.prevStudent : "",
 				};
 				localStorage.setItem("checkOutBasicData", JSON.stringify(data));
+				// Legacy dropdown pick is still an existing profile — same prevStudent=Yes rule.
+				$this._editingExistingStudent = true;
 				$this.updateBasicData('old_student');
 				var selectedGrade = selected.studentGrade || selected.grade || "";
 				$this._markStudentSelected((selected.studentName || "") + (selectedGrade ? " (" + selectedGrade + ")" : ""));
@@ -701,6 +729,8 @@ class CheckOutWebflow {
 		var grade = profile.studentGrade || profile.grade || '';
 		var displayLabel = (profile.studentName || '') + (grade ? ' (' + grade + ')' : '');
 
+		// Checkout API rejects same-family student emails unless prevStudent=Yes.
+		this._editingExistingStudent = true;
 		this._showCheckoutFormWrapper('Edit Student Profile');
 		this._markStudentSelected(displayLabel);
 		this._syncOldDropdownSelection(profile);
@@ -789,37 +819,6 @@ class CheckOutWebflow {
 		var heading = document.getElementById('form-heading');
 		if (heading) heading.textContent = headingText;
 	}
-	// Clears the student form for a brand-new profile.
-	_resetForCreateNewStudent() {
-		var studentFirstName = document.getElementById('Student-First-Name');
-		var studentLastName = document.getElementById('Student-Last-Name');
-		var studentEmail = document.getElementById('Student-Email');
-		var studentGrade = document.getElementById('Student-Grade');
-		var studentSchool = document.getElementById('Student-School');
-		var studentGender = document.getElementById('Student-Gender');
-		var prevStudent = document.getElementById('prevStudent-2');
-		if (studentFirstName) studentFirstName.value = '';
-		if (studentLastName) studentLastName.value = '';
-		if (studentEmail) studentEmail.value = '';
-		if (studentGrade) studentGrade.value = '';
-		if (studentSchool) studentSchool.value = '';
-		if (studentGender) studentGender.value = '';
-		if (prevStudent) prevStudent.value = '';
-		localStorage.removeItem('checkOutBasicData');
-		this._showCheckoutFormWrapper('Create New Student Profile');
-	}
-	// Wires the "+ Create New Student" card to open an empty student form.
-	_bindCreateStudentContainerClick() {
-		var createStudentContainer = document.querySelector('.create-student-container');
-		if (!createStudentContainer || createStudentContainer._createStudentBound) {
-			return;
-		}
-		createStudentContainer._createStudentBound = true;
-		var $this = this;
-		createStudentContainer.addEventListener('click', function () {
-			$this._resetForCreateNewStudent();
-		});
-	}
 	// Updates the "Selected Student" summary text, used by both the new
 	// radio-card list and the legacy dropdown picker.
 	_setSelectedStudentText(text) {
@@ -865,6 +864,7 @@ class CheckOutWebflow {
 	}
 	// Clears the student form for a brand-new profile.
 	_resetForCreateNewStudent() {
+		this._editingExistingStudent = false;
 		var studentFirstName = document.getElementById('Student-First-Name');
 		var studentLastName = document.getElementById('Student-Last-Name');
 		var studentEmail = document.getElementById('Student-Email');
@@ -1068,20 +1068,9 @@ class CheckOutWebflow {
 		// Initial paint
 		updateDisplay();
 	}
-	// Deepest element that actually holds the message text, so we only touch
-	// the text node and leave icons/other markup inside the banner untouched.
-	_findWarningTextTarget(el) {
-		for (var i = 0; i < el.children.length; i++) {
-			var child = el.children[i];
-			if (child.textContent && child.textContent.trim()) {
-				return this._findWarningTextTarget(child);
-			}
-		}
-		return el;
-	}
 	// Shows the shared checkout warning banner (e.g. STUDENT_EMAIL_IS_PARENT).
-	// Clones the original Webflow-styled node so its markup/classes stay
-	// untouched, only swapping in the API message text on the clone.
+	// Webflow ships a static subtitle ("Please edit the existing profile instead");
+	// replace the title and clear that subtitle so the API copy is the only text.
 	showWarningMessage(message) {
 		var currentEl = document.querySelector('.warning-message-wapper');
 		if (!currentEl) {
@@ -1091,9 +1080,55 @@ class CheckOutWebflow {
 			this._warningTemplate = currentEl.cloneNode(true);
 		}
 		var clone = this._warningTemplate.cloneNode(true);
-		this._findWarningTextTarget(clone).textContent = message;
+		var titleEl = clone.querySelector('.warning-message-text');
+		if (titleEl) {
+			titleEl.textContent = message;
+		} else {
+			clone.textContent = message;
+		}
+		// Drop the canned Webflow subtitle so it does not contradict Edit Profile.
+		clone.querySelectorAll('.warning-contentwapper .dm-sans').forEach(function (el) {
+			el.textContent = '';
+			el.style.display = 'none';
+		});
 		currentEl.parentNode.replaceChild(clone, currentEl);
 		clone.style.display = 'flex';
+	}
+	// prevStudent must be Yes when editing a saved profile, or same-family email 400s.
+	_resolvePrevStudentValue() {
+		var prevStudent = document.getElementById('prevStudent-2');
+		var raw = prevStudent && prevStudent.value != null ? String(prevStudent.value).trim() : '';
+		if (this._editingExistingStudent) {
+			if (prevStudent && raw.toLowerCase() !== 'yes') {
+				prevStudent.value = 'Yes';
+			}
+			return 'Yes';
+		}
+		var heading = document.getElementById('form-heading');
+		var headingText = heading && heading.textContent ? heading.textContent.trim() : '';
+		if (/edit student profile/i.test(headingText)) {
+			if (prevStudent) prevStudent.value = 'Yes';
+			return 'Yes';
+		}
+		return raw;
+	}
+	// Pull a readable message from JSON object, JSON string, or empty 5xx bodies.
+	_checkoutErrorMessage(responseText) {
+		if (responseText == null) {
+			return "Something went wrong. Please try again.";
+		}
+		if (typeof responseText === 'string') {
+			var trimmed = responseText.trim();
+			return trimmed || "Something went wrong. Please try again.";
+		}
+		if (responseText.message) return String(responseText.message);
+		if (responseText.detail) {
+			return typeof responseText.detail === 'string'
+				? responseText.detail
+				: JSON.stringify(responseText.detail);
+		}
+		if (responseText.error) return String(responseText.error);
+		return "Something went wrong. Please try again.";
 	}
 	hideWarningMessage() {
 		var warningEl = document.querySelector('.warning-message-wapper');
@@ -1113,7 +1148,7 @@ class CheckOutWebflow {
 		var studentGrade = document.getElementById('Student-Grade');
 		var studentSchool = document.getElementById('Student-School');
 		var studentGender = document.getElementById('Student-Gender');
-		var prevStudent = document.getElementById('prevStudent-2');
+		var prevStudentValue = this._resolvePrevStudentValue();
 		var requestAchAmount = this.getCheckoutRequestAmount();
 		// Core card cents come from Mongo cardPrice, not a second (ACH+0.30)/0.971 pass.
 		var requestCardAmount = this._cardDollarsFromAchTotal(requestAchAmount, 1);
@@ -1121,10 +1156,12 @@ class CheckOutWebflow {
 		//Utm Source
 		let localUtmSource = localStorage.getItem("utm_source");
 		
-		//Payment button
-		var next_page_2 = document.getElementById('next_page_2');
-		next_page_2.innerHTML ="Processing..."
-		next_page_2.style.pointerEvents = "none";
+		// next_page_1 owns this step; next_page_2 is session select — only touch what exists.
+		var processingBtn = document.getElementById('next_page_1') || document.getElementById('next_page_2');
+		if (processingBtn) {
+			processingBtn.innerHTML = "Processing...";
+			processingBtn.style.pointerEvents = "none";
+		}
 		
 		// Prod = bergendebate.com, staging = webflow.io — pick from current page
 		var SITE_HOST = window.location.origin;
@@ -1140,7 +1177,7 @@ class CheckOutWebflow {
 			"label": this.memberData.programName,
 			"school": studentSchool.value,
 			"gender": studentGender.value,
-			"prevStudent": prevStudent.value,
+			"prevStudent": prevStudentValue,
 			// "locationId": (fort_lee_location.checked) ? 2 : 1,
 			// "summerSessionId": parseInt(summerSessionId),
 			"programId": this.memberData.programId,
@@ -1153,9 +1190,19 @@ class CheckOutWebflow {
 			"cardAmount": Math.round(parseFloat(requestCardAmount || 0) * 100),
 			"utm_source": (localUtmSource != null) ? localUtmSource : "null"
 		}
-
+		// When a session is already checked, charge oneWeek* cents for sub-session leaves.
+		var checkedSession = document.querySelector('input[name = checkbox]:checked');
+		if (checkedSession && checkedSession.value) {
+			data.summerSessionId = parseInt(checkedSession.value, 10);
+		}
 
 		var $this = this;
+		function resetProcessingBtn() {
+			if (processingBtn) {
+				processingBtn.innerHTML = "Next";
+				processingBtn.style.pointerEvents = "auto";
+			}
+		}
 		return new Promise(function (resolve) {
 			bdcFetch(`${window.BDC_API.paymentCheckout}checkoutUrlForSummer`, {
 				method: "POST",
@@ -1167,19 +1214,19 @@ class CheckOutWebflow {
 					try {
 						responseText = JSON.parse(rawText);
 					} catch (e) {
-						responseText = {};
+						responseText = rawText;
 					}
 
 					// API error (e.g. 400 STUDENT_EMAIL_IS_PARENT) — surface message, keep user on this step.
-					if (response.status >= 400 || responseText.success === false) {
-						$this.showWarningMessage(responseText.message || "Something went wrong. Please try again.");
-						next_page_2.innerHTML = "Next"
-						next_page_2.style.pointerEvents = "auto";
+					if (response.status >= 400 || (responseText && responseText.success === false)) {
+						$this.showWarningMessage($this._checkoutErrorMessage(responseText));
+						resetProcessingBtn();
 						resolve(false);
 						return;
 					}
 
-					if (responseText.success) {
+					// success or a checkoutId — a null 200 body used to stop Next with no message.
+					if (responseText && (responseText.success || responseText.checkoutId)) {
 
 						$this.$checkoutData = responseText;
 
@@ -1187,18 +1234,18 @@ class CheckOutWebflow {
 						data.checkoutData = responseText
 						localStorage.setItem("checkOutData", JSON.stringify(data));
 
-						next_page_2.innerHTML ="Next"
-						next_page_2.style.pointerEvents = "auto";
+						resetProcessingBtn();
 						resolve(true);
 						return;
 					}
 
+					$this.showWarningMessage($this._checkoutErrorMessage(responseText));
+					resetProcessingBtn();
 					resolve(false);
 				});
 			}).catch(function () {
 				$this.showWarningMessage("Something went wrong. Please try again.");
-				next_page_2.innerHTML = "Next"
-				next_page_2.style.pointerEvents = "auto";
+				resetProcessingBtn();
 				resolve(false);
 			});
 		});
@@ -1552,7 +1599,6 @@ class CheckOutWebflow {
 		var studentGrade = document.getElementById('Student-Grade');
 		var studentSchool = document.getElementById('Student-School');
 		var studentGender = document.getElementById('Student-Gender');
-		var prevStudent = document.getElementById('prevStudent-2');
 		var studentName = document.getElementById('studentName');
 		//save data in local storage
 		var data = {
@@ -1562,9 +1608,11 @@ class CheckOutWebflow {
 			"grade": studentGrade.value,
 			"school": studentSchool.value,
 			"gender": studentGender.value,
-			"prevStudent": prevStudent.value,
+			"prevStudent": this._resolvePrevStudentValue(),
 		}
-		studentName.innerHTML = studentFirstName.value + ' ' + studentLastName.value;
+		if (studentName) {
+			studentName.innerHTML = studentFirstName.value + ' ' + studentLastName.value;
+		}
 		localStorage.setItem("checkOutBasicData", JSON.stringify(data));
 	}
 	// Retrieves and updates basic student form data from local storage
@@ -1807,32 +1855,93 @@ class CheckOutWebflow {
 		}
 	}
 
-	// Overwrite Webflow CMS cart price with summer_program_details cents.
-	applySummerCatalogPrices(apiData) {
-		var achDollars = this._catalogCentsToDollars(apiData && apiData.achPrice);
-		if (achDollars == null) return;
-		this._catalogAchDollars = achDollars;
-		var cardDollars = this._catalogCentsToDollars(apiData && apiData.cardPrice);
-		if (cardDollars != null) this._catalogCardDollars = cardDollars;
-
+	// Paint memberData + core price DOM from ACH/card dollar amounts.
+	_applyDisplayedCatalogAmounts(achDollars, cardDollars) {
+		if (!(achDollars > 0)) return;
 		this.memberData.achAmount = String(achDollars);
-		if (cardDollars != null) this.memberData.cardAmount = String(cardDollars);
+		if (cardDollars > 0) this.memberData.cardAmount = String(cardDollars);
 
 		var formatted = this._formatCatalogDisplayAmount(achDollars);
+		var money = "$" + formatted;
 		var coreInput = document.getElementById("core_product_price");
 		if (coreInput) coreInput.value = formatted;
 
 		document.querySelectorAll("[data-stripe='totalDepositPrice']").forEach(function (el) {
-			el.innerHTML = "$" + formatted;
+			el.innerHTML = money;
 			el.setAttribute("data-stripe-price", formatted);
 		});
+		// Webflow duplicates #mobile_price_details without data-stripe — keep those in sync too.
+		document.querySelectorAll("#mobile_price_details, .price-order-details").forEach(function (el) {
+			el.innerHTML = money;
+			if (el.hasAttribute("data-stripe-price")) {
+				el.setAttribute("data-stripe-price", formatted);
+			}
+		});
 		var grayElem = document.querySelector(".current-price-gray");
-		if (grayElem) grayElem.innerHTML = "$" + formatted;
+		if (grayElem) grayElem.innerHTML = money;
 
 		var totalAmountInput = document.getElementById("totalAmount");
 		if (totalAmountInput) totalAmountInput.value = String(achDollars);
 
+		this._catalogAchDollars = achDollars;
+		if (cardDollars > 0) this._catalogCardDollars = cardDollars;
 		this._syncCoreDataFromCatalog();
+	}
+
+	// Page price before any session pick — Webflow CMS two-week amount.
+	_rememberPagePrice() {
+		if (this._pageAchDollars > 0) return;
+		var coreInput = document.getElementById("core_product_price");
+		var ach = coreInput ? parseFloat(String(coreInput.value).replace(/,/g, "")) : 0;
+		if (ach > 0) this._pageAchDollars = ach;
+		var card = this.memberData && this.memberData.cardAmount
+			? parseFloat(String(this.memberData.cardAmount).replace(/,/g, ""))
+			: 0;
+		if (card > 0) this._pageCardDollars = card;
+	}
+
+	// Sub-session leaves use oneWeek*; two-week mains keep the page price.
+	applyPricesForSelectedSession(sessionProData) {
+		var isLeaf = sessionProData && sessionProData.parentSummerSessionId != null
+			&& sessionProData.parentSummerSessionId !== "";
+		if (isLeaf && this._oneWeekAchDollars > 0) {
+			this._applyDisplayedCatalogAmounts(
+				this._oneWeekAchDollars,
+				this._oneWeekCardDollars > 0 ? this._oneWeekCardDollars : this._fullCatalogCardDollars
+			);
+			return;
+		}
+		// achPrice was saved equal to oneWeek*. A two-week click has to put the page price back.
+		var collapsed = this._oneWeekAchDollars > 0
+			&& Math.abs(this._fullCatalogAchDollars - this._oneWeekAchDollars) < 0.01;
+		if (collapsed && this._pageAchDollars > this._fullCatalogAchDollars) {
+			var pageCard = this._pageCardDollars > 0 ? this._pageCardDollars : 0;
+			this._applyDisplayedCatalogAmounts(this._pageAchDollars, pageCard);
+			if (!(pageCard > 0)) this._catalogCardDollars = 0;
+			return;
+		}
+		if (this._fullCatalogAchDollars > 0) {
+			this._applyDisplayedCatalogAmounts(
+				this._fullCatalogAchDollars,
+				this._fullCatalogCardDollars
+			);
+		}
+	}
+
+	// Store Mongo cents. Do not paint until a one-week leaf is selected.
+	applySummerCatalogPrices(apiData) {
+		this._rememberPagePrice();
+		var achDollars = this._catalogCentsToDollars(apiData && apiData.achPrice);
+		if (achDollars == null) return;
+		this._fullCatalogAchDollars = achDollars;
+		var cardDollars = this._catalogCentsToDollars(apiData && apiData.cardPrice);
+		if (cardDollars != null) this._fullCatalogCardDollars = cardDollars;
+		var oneWeekAch = this._catalogCentsToDollars(apiData && apiData.oneWeekAchPrice);
+		this._oneWeekAchDollars = oneWeekAch != null ? oneWeekAch : 0;
+		var oneWeekCard = this._catalogCentsToDollars(apiData && apiData.oneWeekCardPrice);
+		this._oneWeekCardDollars = oneWeekCard != null ? oneWeekCard : 0;
+		this._programWeekLength = apiData && apiData.weekLength ? String(apiData.weekLength) : "";
+		// Leave the CMS price on screen. Session select swaps in one-week cents.
 	}
 
 	// Reset Deposit (Due Now) and payment totals after Chrome back from Stripe.
@@ -2516,7 +2625,7 @@ class CheckOutWebflow {
           index === self.findIndex((obj) => obj.upsellProgramId === item.upsellProgramId)
         );
       } else {
-        console.error("Supplementary program data is empty or not available.");
+        // Model UN / August Intensive often have no summer upsells — hide quietly.
         this.hideUpsellModalAndData();
       }
     }
