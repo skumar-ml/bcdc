@@ -247,11 +247,11 @@ class CheckOutWebflow {
 		// Creating heading for summer session heading
 		var coreProductTitle = creEl('div', 'core-product-title')
 		var h1 = creEl('h1', 'core-product-title-text')
-		// Prefer API displaySessionName; fall back so older responses still brand under Session 1.
+		// Prefer API displaySessionName; a subsession shows the parent name only.
 		if (sessionProData.displaySessionName) {
 			h1.innerHTML = sessionProData.displaySessionName;
 		} else if (sessionProData.parentSummerSessionId != null && sessionProData.parentSessionName) {
-			h1.innerHTML = sessionProData.parentSessionName + ' → ' + sessionProData.summerSessionName;
+			h1.innerHTML = sessionProData.parentSessionName;
 		} else {
 			h1.innerHTML = sessionProData.summerSessionName;
 		}
