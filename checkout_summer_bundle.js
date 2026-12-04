@@ -247,14 +247,16 @@ class CheckOutWebflow {
 		// Creating heading for summer session heading
 		var coreProductTitle = creEl('div', 'core-product-title')
 		var h1 = creEl('h1', 'core-product-title-text')
-		// Prefer API displaySessionName; a subsession shows the parent name only.
-		if (sessionProData.displaySessionName) {
-			h1.innerHTML = sessionProData.displaySessionName;
-		} else if (sessionProData.parentSummerSessionId != null && sessionProData.parentSessionName) {
-			h1.innerHTML = sessionProData.parentSessionName;
-		} else {
-			h1.innerHTML = sessionProData.summerSessionName;
-		}
+		// displaySessionName already includes "Session 1 → Public Speaking & Leadership (MS)".
+		var sessionTitle = sessionProData.displaySessionName
+			|| (sessionProData.parentSummerSessionId != null && sessionProData.parentSessionName
+				? sessionProData.parentSessionName
+				: sessionProData.summerSessionName)
+			|| '';
+		sessionTitle = String(sessionTitle);
+		var arrowAt = sessionTitle.search(/\s*→\s*/);
+		if (arrowAt > 0) sessionTitle = sessionTitle.slice(0, arrowAt).trim();
+		h1.textContent = sessionTitle;
 		var div = creEl('div', 'core-product-title-subtext')
 		const startDate = new Date(sessionProData.startDate)
 		const endDate = new Date(sessionProData.endDate)
