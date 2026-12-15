@@ -1721,6 +1721,16 @@ class Portal {
 
                     // Payment options
                     if (Array.isArray(inv.jotFormUrlLink) && inv.jotFormUrlLink.length > 0) {
+                        const wrapBankTransferDiscount = (linkEl) => {
+                            const bankTransferWrap = document.createElement('div');
+                            const discountText = document.createElement('p');
+                            discountText.className = 'bank-transfer-discount';
+                            discountText.textContent = '(Includes 3% Discount)';
+                            bankTransferWrap.appendChild(linkEl);
+                            bankTransferWrap.appendChild(discountText);
+                            return bankTransferWrap;
+                        };
+
                         inv.jotFormUrlLink.forEach((link, idx) => {
                             if (idx > 0) {
                                 const separator = document.createElement('img');
@@ -1761,21 +1771,19 @@ class Portal {
                                         );
                                     }
                                 });
-                                rightFlex.appendChild(paymentLink);
+                                // Live Bank Transfer links use paymentType us_bank_account
+                                if (link.paymentType === 'us_bank_account') {
+                                    rightFlex.appendChild(wrapBankTransferDiscount(paymentLink));
+                                } else {
+                                    rightFlex.appendChild(paymentLink);
+                                }
                             } else if (link.paymentType === 'bank_transfer') {
                                 paymentLink.innerHTML = '<div><span>Bank Transfer</span></div>';
                                 if (link.jotFormUrl) {
                                     paymentLink.href = link.jotFormUrl;
                                     paymentLink.target = '_blank';
                                 }
-
-                                const bankTransferWrap = document.createElement('div');
-                                const discountText = document.createElement('p');
-                                discountText.className = 'bank-transfer-discount';
-                                discountText.textContent = '(Includes 3% Discount)';
-                                bankTransferWrap.appendChild(paymentLink);
-                                bankTransferWrap.appendChild(discountText);
-                                rightFlex.appendChild(bankTransferWrap);
+                                rightFlex.appendChild(wrapBankTransferDiscount(paymentLink));
                             } else {
                                 paymentLink.innerHTML = '<div>Credit Card</div>';
                                 if (link.jotFormUrl) {
