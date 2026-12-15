@@ -2913,6 +2913,276 @@ function canShowStudentModal() {
   return diff > HOURS_24;
 }
 
+// Same keys getMissingStudentDetails puts in missingFields.
+const PARENT_DETAIL_FIELDS = [
+  { key: 'name', label: 'Full Name', type: 'text', autocomplete: 'name' },
+  { key: 'firstName', label: 'First Name', type: 'text', autocomplete: 'given-name' },
+  { key: 'lastName', label: 'Last Name', type: 'text', autocomplete: 'family-name' },
+  { key: 'email', label: 'Email', type: 'email', autocomplete: 'email' },
+  { key: 'phone', label: 'Phone Number', type: 'tel', autocomplete: 'tel' },
+];
+
+function parentPhoneDigits(value) {
+  let digits = String(value || '').replace(/\D/g, '');
+  if (digits.length === 11 && digits.charAt(0) === '1') digits = digits.slice(1);
+  return digits;
+}
+
+function formatParentPhone(value) {
+  const digits = parentPhoneDigits(value);
+  if (digits.length !== 10) return '';
+  return digits.slice(0, 3) + '-' + digits.slice(3, 6) + '-' + digits.slice(6);
+}
+
+function clearParentFieldError(input) {
+  if (!input) return;
+  input.classList.remove('field-invalid');
+  const err = input.parentElement && input.parentElement.querySelector('.field-error');
+  if (err) err.remove();
+}
+
+function showParentFieldError(input, message) {
+  if (!input) return;
+  input.classList.add('field-invalid');
+  const wrap = input.parentElement || input;
+  let err = wrap.querySelector('.field-error');
+  if (!err) {
+    err = document.createElement('div');
+    err.className = 'field-error';
+    err.style.color = '#b42318';
+    err.style.fontSize = '12px';
+    err.style.marginTop = '6px';
+    wrap.appendChild(err);
+  }
+  err.textContent = message;
+}
+
+function isDetailsSectionPending(wrapper) {
+  return !!wrapper && wrapper.style.display !== 'none';
+}
+
+function hideParentSectionAndMaybeClose() {
+  const section = document.getElementById('missing-parent-details-section');
+  if (section) section.style.display = 'none';
+  const missingWrapper = document.getElementById('missing-stud-details-inner-wrapper');
+  const reviewWrapper = document.getElementById('review-stud-details-inner-wrapper');
+  if (isDetailsSectionPending(missingWrapper) || isDetailsSectionPending(reviewWrapper)) return;
+  document.getElementById('complete-stud-details-modal')?.classList.remove('show');
+}
+
+// Student Save is hidden once that section is skipped, so the parent block needs its own button.
+function syncParentSaveVisibility() {
+  const actions = document.getElementById('parent-details-actions');
+  const section = document.getElementById('missing-parent-details-section');
+  if (!actions || !isDetailsSectionPending(section)) return;
+  const missingWrapper = document.getElementById('missing-stud-details-inner-wrapper');
+  const reviewWrapper = document.getElementById('review-stud-details-inner-wrapper');
+  const studentStillOpen = isDetailsSectionPending(missingWrapper) || isDetailsSectionPending(reviewWrapper);
+  actions.style.display = studentStillOpen ? 'none' : '';
+}
+
+function firstDetailsWrapper() {
+  const missing = document.getElementById('missing-stud-details-inner-wrapper');
+  const review = document.getElementById('review-stud-details-inner-wrapper');
+  const nodes = [missing, review].filter(Boolean);
+  if (!nodes.length) return null;
+  nodes.sort((a, b) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
+  return nodes[0];
+}
+
+// Rename the Webflow heading when this open also asks for parent fields.
+function applyMissingDetailsHeading(showMissing, showParent) {
+  const modal = document.getElementById('complete-stud-details-modal');
+  if (!modal || !showParent) return;
+  const skipped = new Set();
+  modal.querySelectorAll('#missing-stud-details-inner-wrapper, #review-stud-details-inner-wrapper, #missing-parent-details-section').forEach((root) => {
+    skipped.add(root);
+    root.querySelectorAll('*').forEach((el) => skipped.add(el));
+  });
+  modal.querySelectorAll('h1, h2, h3, h4, div, p, span').forEach((el) => {
+    if (skipped.has(el) || el.children.length) return;
+    const text = (el.textContent || '').trim();
+    if (!el.dataset.bdcOriginalText) el.dataset.bdcOriginalText = text;
+    const original = el.dataset.bdcOriginalText;
+    if (original === 'Missing Student Details') {
+      el.textContent = showMissing ? 'Missing Details' : 'Missing Parent Details';
+    } else if (original.toLowerCase().indexOf('complete your child profile') !== -1) {
+      el.textContent = showMissing
+        ? 'Please add the missing parent details and complete your child profile to finish their registration.'
+        : 'Please add the missing parent details so we can reach you about registration.';
+    }
+  });
+}
+
+// Only the keys in missingFields are shown, then sent back on createAccount.
+function validateVisibleParentDetails() {
+  const section = document.getElementById('missing-parent-details-section');
+  if (!section || section.style.display === 'none') {
+    return { include: false, parent: null, error: false };
+  }
+  const parent = {};
+  let error = false;
+  section.querySelectorAll('[data-parent-field]').forEach((input) => {
+    const key = input.getAttribute('data-parent-field');
+    const value = (input.value || '').trim();
+    clearParentFieldError(input);
+    if (key === 'phone') {
+      const formatted = formatParentPhone(value);
+      if (!formatted) {
+        showParentFieldError(input, parentPhoneDigits(value) ? 'Enter a 10-digit phone number' : 'Phone number is required');
+        error = true;
+      } else {
+        parent.phone = formatted;
+      }
+      return;
+    }
+    if (key === 'email') {
+      if (!value || value.toLowerCase() === 'null' || value.indexOf('@') === -1) {
+        showParentFieldError(input, 'Email is required');
+        error = true;
+      } else {
+        parent.email = value;
+      }
+      return;
+    }
+    if (!value || value.toLowerCase() === 'null') {
+      showParentFieldError(input, 'This field is required');
+      error = true;
+    } else {
+      parent[key] = value;
+    }
+  });
+  if (error) section.scrollIntoView({ block: 'center' });
+  return { include: true, parent: parent, error: error };
+}
+
+function renderParentDetailsSection(parentDetails, needsOwnSave) {
+  if (!parentDetails) return;
+  const missingKeys = Array.isArray(parentDetails.missingFields) ? parentDetails.missingFields : [];
+  const fields = PARENT_DETAIL_FIELDS.filter((field) => missingKeys.indexOf(field.key) !== -1);
+  if (!fields.length) return;
+
+  document.getElementById('missing-parent-details-section')?.remove();
+
+  const section = document.createElement('div');
+  section.id = 'missing-parent-details-section';
+
+  const card = document.createElement('div');
+  const templateCard = document.querySelector('.complete-stud-details-form');
+  if (templateCard) card.className = templateCard.className;
+  card.style.display = 'block';
+  card.style.marginBottom = '16px';
+
+  const heading = document.createElement('div');
+  heading.textContent = 'Parent Details';
+  heading.style.fontWeight = '600';
+  heading.style.marginBottom = '12px';
+  card.appendChild(heading);
+
+  const sampleInput = document.querySelector('input[data-student="student-name"]');
+  fields.forEach((field) => {
+    const wrap = document.createElement('div');
+    wrap.style.marginBottom = '12px';
+    const label = document.createElement('label');
+    label.className = 'form-field-label';
+    label.style.display = 'block';
+    label.style.marginBottom = '6px';
+    label.appendChild(document.createTextNode(field.label + ' '));
+    const star = document.createElement('span');
+    star.textContent = '*';
+    star.style.color = '#c0392b';
+    label.appendChild(star);
+
+    const input = document.createElement('input');
+    input.type = field.type;
+    input.autocomplete = field.autocomplete;
+    input.setAttribute('data-parent-field', field.key);
+    if (sampleInput) input.className = sampleInput.className;
+    input.style.width = '100%';
+    input.style.boxSizing = 'border-box';
+    if (field.key === 'phone') {
+      input.setAttribute('inputmode', 'tel');
+      input.placeholder = '(201) 555-0100';
+    }
+    const current = parentDetails[field.key];
+    if (current) input.value = String(current);
+    input.addEventListener('input', () => clearParentFieldError(input));
+
+    wrap.appendChild(label);
+    wrap.appendChild(input);
+    card.appendChild(wrap);
+  });
+  section.appendChild(card);
+
+  const actions = document.createElement('div');
+  actions.className = 'button-div';
+  actions.id = 'parent-details-actions';
+  // Hidden while a student form on this modal still has Save & Continue.
+  if (!needsOwnSave) actions.style.display = 'none';
+  const save = document.createElement('input');
+  save.type = 'button';
+  save.id = 'parent-details-save';
+  save.value = 'Save & Continue';
+  const sampleSave = document.querySelector('.save-continue');
+  if (sampleSave) save.className = sampleSave.className;
+  save.addEventListener('click', (e) => {
+    e.preventDefault();
+    submitParentDetailsOnly(save);
+  });
+  actions.appendChild(save);
+
+  const skipSrc = document.getElementById('skip-now');
+  if (skipSrc) {
+    const skip = skipSrc.cloneNode(true);
+    skip.id = 'parent-skip-now';
+    skip.addEventListener('click', (e) => {
+      e.preventDefault();
+      hideParentSectionAndMaybeClose();
+    });
+    actions.appendChild(skip);
+  }
+  section.appendChild(actions);
+
+  const anchor = firstDetailsWrapper();
+  if (anchor && anchor.parentElement) {
+    anchor.parentElement.insertBefore(section, anchor);
+  } else {
+    document.getElementById('complete-stud-details-modal')?.appendChild(section);
+  }
+}
+
+async function submitParentDetailsOnly(saveButton) {
+  const parentCheck = validateVisibleParentDetails();
+  if (parentCheck.error || !parentCheck.include) return;
+
+  if (saveButton) {
+    saveButton.disabled = true;
+    saveButton.value = 'Saving...';
+  }
+  try {
+    const resp = await bdcFetch(`${window.BDC_API.member}createAccount`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        memberId: globalMemberId,
+        students: [],
+        parent: parentCheck.parent,
+      }),
+    });
+    const result = await resp.json();
+    if (!resp.ok) throw result;
+    localStorage.setItem('studDetailsModalShownAt', Date.now());
+    document.getElementById('complete-stud-details-modal')?.classList.remove('show');
+  } catch (err) {
+    console.error(err);
+    alert((err && err.message) || 'Failed to save parent details. Please try again.');
+    if (saveButton) {
+      saveButton.disabled = false;
+      saveButton.value = 'Save & Continue';
+    }
+  }
+}
+
 //Function 2
 async function checkStudentDetailsAndShowModal() {
 
@@ -2923,8 +3193,9 @@ const apiURL = `${window.BDC_API.member}getMissingStudentDetails/${globalMemberI
   const res = await bdcFetch(apiURL);
   const data = await res.json();
 
-  // API returns both buckets in one response:
-  // { missingStudentDetails, reviewAndUpdateStudentDetails, showMissingPopup, showReviewPopup }
+  // API returns student buckets plus the logged-in parent's blank fields:
+  // { missingStudentDetails, reviewAndUpdateStudentDetails, showMissingPopup, showReviewPopup,
+  //   showParentPopup, missingParentDetails }
   const missingStudents = Array.isArray(data?.missingStudentDetails)
     ? data.missingStudentDetails
     : [];
@@ -2934,10 +3205,16 @@ const apiURL = `${window.BDC_API.member}getMissingStudentDetails/${globalMemberI
 
   const showMissing = !!data?.showMissingPopup && missingStudents.length > 0;
   const showReview = !!data?.showReviewPopup && reviewStudents.length > 0;
+  const parentDetails = data?.missingParentDetails && typeof data.missingParentDetails === 'object'
+    ? data.missingParentDetails
+    : null;
+  const showParent = !!data?.showParentPopup && !!parentDetails
+    && Array.isArray(parentDetails.missingFields)
+    && parentDetails.missingFields.length > 0;
     // const showReview = reviewStudents.length > 0;
 
 
-  if (!showMissing && !showReview) return;
+  if (!showMissing && !showReview && !showParent) return;
 
   setupCompleteStudDetailsModal();
   //console.log("Called");
@@ -2969,6 +3246,14 @@ const apiURL = `${window.BDC_API.member}getMissingStudentDetails/${globalMemberI
     });
   } else if (reviewWrapper) {
     reviewWrapper.style.setProperty('display', 'none');
+  }
+
+  if (showParent) {
+    // Own Save only when neither student form is on screen to submit the parent fields with.
+    renderParentDetailsSection(parentDetails, !showMissing && !showReview);
+    applyMissingDetailsHeading(showMissing, true);
+  } else {
+    document.getElementById('missing-parent-details-section')?.remove();
   }
 }
 
@@ -3291,6 +3576,10 @@ function attachStudDetailsFormHandler(formId, options = {}) {
       });
     });
 
+    // Parent fields sit outside the student form, but Save on this form sends them too.
+    const parentCheck = validateVisibleParentDetails();
+    if (parentCheck.error) hasError = true;
+
     // THIS IS MUST
     if (hasError) {
     form.querySelector('.w-form-done')?.style.setProperty('display', 'none');
@@ -3341,6 +3630,10 @@ function attachStudDetailsFormHandler(formId, options = {}) {
     try {
       const payload = { memberId: globalMemberId, students };
 
+      if (parentCheck.include) {
+        payload.parent = parentCheck.parent;
+      }
+
       if (typeof buildExtraPayload === 'function') {
         Object.assign(payload, buildExtraPayload(form, students) || {});
       }
@@ -3366,7 +3659,7 @@ function attachStudDetailsFormHandler(formId, options = {}) {
 
     } catch (err) {
       console.error(err);
-      alert('Failed to save student details. Please try again.');
+      alert((err && err.message) || 'Failed to save student details. Please try again.');
     } finally {
       setLoading(false);
       submits.forEach(s => s.disabled = false);
@@ -3416,8 +3709,9 @@ function setupCompleteStudDetailsModal() {
     const reviewWrapper = document.getElementById('review-stud-details-inner-wrapper');
 
     if (missingWrapper) missingWrapper.style.setProperty('display', 'none');
+    syncParentSaveVisibility();
 
-    if (isSectionPending(reviewWrapper)) return;
+    if (isSectionPending(reviewWrapper) || isDetailsSectionPending(document.getElementById('missing-parent-details-section'))) return;
     closeModal();
   });
 
@@ -3431,8 +3725,9 @@ function setupCompleteStudDetailsModal() {
     const reviewWrapper = document.getElementById('review-stud-details-inner-wrapper');
 
     if (reviewWrapper) reviewWrapper.style.setProperty('display', 'none');
+    syncParentSaveVisibility();
 
-    if (isSectionPending(missingWrapper)) return;
+    if (isSectionPending(missingWrapper) || isDetailsSectionPending(document.getElementById('missing-parent-details-section'))) return;
     closeModal();
   });
 
