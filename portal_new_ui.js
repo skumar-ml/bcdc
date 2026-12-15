@@ -1698,7 +1698,7 @@ class Portal {
 
                 // Right side: Payment options or status
                 const rightFlex = document.createElement('div');
-                rightFlex.className = 'invoice-inner-flex';
+                rightFlex.className = 'invoice-inner-flex top-align';
 
                 if (isCompleted) {
                     // Completed state
@@ -1721,14 +1721,6 @@ class Portal {
 
                     // Payment options
                     if (Array.isArray(inv.jotFormUrlLink) && inv.jotFormUrlLink.length > 0) {
-                        // Add credit card icon image before payment links
-                        const paymentIcon = document.createElement('img');
-                        paymentIcon.loading = 'lazy';
-                        paymentIcon.src = 'https://cdn.prod.website-files.com/64091ce7166e6d5fb836545e/69439e917c2bfdd47f48a943_image%20150.svg';
-                        paymentIcon.className = 'inline-block-icon';
-                        paymentIcon.alt = '';
-                        rightFlex.appendChild(paymentIcon);
-
                         inv.jotFormUrlLink.forEach((link, idx) => {
                             if (idx > 0) {
                                 const separator = document.createElement('img');
@@ -1769,30 +1761,30 @@ class Portal {
                                         );
                                     }
                                 });
+                                rightFlex.appendChild(paymentLink);
                             } else if (link.paymentType === 'bank_transfer') {
                                 paymentLink.innerHTML = '<div><span>Bank Transfer</span></div>';
                                 if (link.jotFormUrl) {
                                     paymentLink.href = link.jotFormUrl;
                                     paymentLink.target = '_blank';
                                 }
+
+                                const bankTransferWrap = document.createElement('div');
+                                const discountText = document.createElement('p');
+                                discountText.className = 'bank-transfer-discount';
+                                discountText.textContent = '(Includes 3% Discount)';
+                                bankTransferWrap.appendChild(paymentLink);
+                                bankTransferWrap.appendChild(discountText);
+                                rightFlex.appendChild(bankTransferWrap);
                             } else {
                                 paymentLink.innerHTML = '<div>Credit Card</div>';
                                 if (link.jotFormUrl) {
                                     paymentLink.href = link.jotFormUrl;
                                     paymentLink.target = '_blank';
                                 }
+                                rightFlex.appendChild(paymentLink);
                             }
-
-                            rightFlex.appendChild(paymentLink);
                         });
-                    } else {
-                        // Default payment icon if no links
-                        const paymentIcon = document.createElement('img');
-                        paymentIcon.loading = 'lazy';
-                        paymentIcon.src = 'https://cdn.prod.website-files.com/64091ce7166e6d5fb836545e/69439e917c2bfdd47f48a943_image%20150.svg';
-                        paymentIcon.className = 'inline-block-icon';
-                        paymentIcon.alt = '';
-                        rightFlex.appendChild(paymentIcon);
                     }
                 }
 
