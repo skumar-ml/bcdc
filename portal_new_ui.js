@@ -2936,7 +2936,7 @@ function setupNextRecommModalEvents() {
 }
 
 // Test account: popup must always open for this webflow member id, ignoring the 24h cooldown
-const ALWAYS_SHOW_STUDENT_MODAL_MEMBER_ID = '6a4cce88069f10e3eabac0b3';
+const ALWAYS_SHOW_STUDENT_MODAL_MEMBER_ID = '6a9e96cb1391d7f1e01130f4';  // vipin.y@vsple.com
 
 function canShowStudentModal() {
   if (globalMemberId === ALWAYS_SHOW_STUDENT_MODAL_MEMBER_ID) return true;
