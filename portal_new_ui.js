@@ -2387,6 +2387,43 @@ class Portal {
     }
 
     /**
+     * Applies the sibling percent after early bird so the total matches Stripe.
+     * Keeps the API amount when it is already calculated that way.
+     * @param {Object} breakdown - invoice.breakDownList
+     * @returns {number} Sibling discount to display (negative or zero)
+     */
+    siblingDiscountAfterEarlyBird(breakdown) {
+        const tuition = parseFloat(breakdown['Semester Tuition']) || 0;
+        const earlyBird = parseFloat(breakdown['Early Bird']) || 0;
+        const sibling = parseFloat(breakdown['Sibling Discount']) || 0;
+        // Zero, missing, or a positive line keeps the previous sum.
+        // Early bird must be a reduction (negative) before the percent moves.
+        if (tuition <= 0 || sibling >= 0 || earlyBird >= 0) return sibling;
+
+        const baseAfterEarlyBird = tuition + earlyBird;
+        if (baseAfterEarlyBird <= 0) return sibling;
+
+        const apiAbs = Math.abs(sibling);
+        const percentOf = (amount, base) => (amount / base) * 100;
+        const isWholePercent = (percent) => Math.abs(percent - Math.round(percent)) < 0.001;
+
+        const percentOnFullTuition = percentOf(apiAbs, tuition);
+        const percentOnReduced = percentOf(apiAbs, baseAfterEarlyBird);
+
+        // Already a whole percent of tuition after early bird: API matches Stripe.
+        if (isWholePercent(percentOnReduced) && !isWholePercent(percentOnFullTuition)) {
+            return sibling;
+        }
+        // Flat amounts and other non-percent discounts stay as sent.
+        if (!isWholePercent(percentOnFullTuition)) return sibling;
+
+        const percent = Math.round(percentOnFullTuition);
+        const corrected = -(Math.round(baseAfterEarlyBird * percent) / 100);
+        if (Math.abs(corrected - sibling) < 0.005) return sibling;
+        return corrected;
+    }
+
+    /**
      * Shows invoice breakdown modal and sets up close functionality
      * @param {HTMLElement} modal - The invoice breakdown modal element
      * @param {Object} invoice - Invoice data to display
@@ -2450,11 +2487,12 @@ class Portal {
                 }
             }
 
-            // invoice-breakdown-data="sibling-discount"
+            // Sibling % applies after early bird, matching the Stripe charge.
+            const siblingDiscount = this.siblingDiscountAfterEarlyBird(breakdown);
             const siblingDiscountEl = modal.querySelector('[invoice-breakdown-data="sibling-discount"]');
             if (siblingDiscountEl && breakdown['Sibling Discount'] !== undefined) {
-                siblingDiscountEl.textContent = formatCurrency(breakdown['Sibling Discount']);
-                if(breakdown['Sibling Discount'] == 0){
+                siblingDiscountEl.textContent = formatCurrency(siblingDiscount);
+                if(siblingDiscount == 0){
                     siblingDiscountEl.parentElement.style.display = 'none';
                 } else {
                     siblingDiscountEl.parentElement.style.display = 'flex';
@@ -2480,7 +2518,7 @@ class Portal {
                 if (breakdown['Semester Tuition'] !== undefined) total += breakdown['Semester Tuition'];
                 if (breakdown['Early Bird'] !== undefined) total += breakdown['Early Bird'];
                 if (breakdown['New Student Fee'] !== undefined) total += breakdown['New Student Fee'];
-                if (breakdown['Sibling Discount'] !== undefined) total += breakdown['Sibling Discount'];
+                if (breakdown['Sibling Discount'] !== undefined) total += siblingDiscount;
                 if (breakdown['Deposit'] !== undefined) total -= Math.abs(breakdown['Deposit']); // Subtract deposit
                 total -= appliedCredits;
 
