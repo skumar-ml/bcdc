@@ -1698,7 +1698,7 @@ class Portal {
 
                 // Right side: Payment options or status
                 const rightFlex = document.createElement('div');
-                rightFlex.className = 'invoice-inner-flex';
+                rightFlex.className = 'invoice-inner-flex top-align';
 
                 if (isCompleted) {
                     // Completed state
@@ -1721,13 +1721,15 @@ class Portal {
 
                     // Payment options
                     if (Array.isArray(inv.jotFormUrlLink) && inv.jotFormUrlLink.length > 0) {
-                        // Add credit card icon image before payment links
-                        const paymentIcon = document.createElement('img');
-                        paymentIcon.loading = 'lazy';
-                        paymentIcon.src = 'https://cdn.prod.website-files.com/64091ce7166e6d5fb836545e/69439e917c2bfdd47f48a943_image%20150.svg';
-                        paymentIcon.className = 'inline-block-icon';
-                        paymentIcon.alt = '';
-                        rightFlex.appendChild(paymentIcon);
+                        const wrapBankTransferDiscount = (linkEl) => {
+                            const bankTransferWrap = document.createElement('div');
+                            const discountText = document.createElement('p');
+                            discountText.className = 'bank-transfer-discount';
+                            discountText.textContent = '(Includes 3% Discount)';
+                            bankTransferWrap.appendChild(linkEl);
+                            bankTransferWrap.appendChild(discountText);
+                            return bankTransferWrap;
+                        };
 
                         inv.jotFormUrlLink.forEach((link, idx) => {
                             if (idx > 0) {
@@ -1769,30 +1771,28 @@ class Portal {
                                         );
                                     }
                                 });
+                                // Live Bank Transfer links use paymentType us_bank_account
+                                if (link.paymentType === 'us_bank_account') {
+                                    rightFlex.appendChild(wrapBankTransferDiscount(paymentLink));
+                                } else {
+                                    rightFlex.appendChild(paymentLink);
+                                }
                             } else if (link.paymentType === 'bank_transfer') {
                                 paymentLink.innerHTML = '<div><span>Bank Transfer</span></div>';
                                 if (link.jotFormUrl) {
                                     paymentLink.href = link.jotFormUrl;
                                     paymentLink.target = '_blank';
                                 }
+                                rightFlex.appendChild(wrapBankTransferDiscount(paymentLink));
                             } else {
                                 paymentLink.innerHTML = '<div>Credit Card</div>';
                                 if (link.jotFormUrl) {
                                     paymentLink.href = link.jotFormUrl;
                                     paymentLink.target = '_blank';
                                 }
+                                rightFlex.appendChild(paymentLink);
                             }
-
-                            rightFlex.appendChild(paymentLink);
                         });
-                    } else {
-                        // Default payment icon if no links
-                        const paymentIcon = document.createElement('img');
-                        paymentIcon.loading = 'lazy';
-                        paymentIcon.src = 'https://cdn.prod.website-files.com/64091ce7166e6d5fb836545e/69439e917c2bfdd47f48a943_image%20150.svg';
-                        paymentIcon.className = 'inline-block-icon';
-                        paymentIcon.alt = '';
-                        rightFlex.appendChild(paymentIcon);
                     }
                 }
 
@@ -2387,6 +2387,43 @@ class Portal {
     }
 
     /**
+     * Applies the sibling percent after early bird so the total matches Stripe.
+     * Keeps the API amount when it is already calculated that way.
+     * @param {Object} breakdown - invoice.breakDownList
+     * @returns {number} Sibling discount to display (negative or zero)
+     */
+    siblingDiscountAfterEarlyBird(breakdown) {
+        const tuition = parseFloat(breakdown['Semester Tuition']) || 0;
+        const earlyBird = parseFloat(breakdown['Early Bird']) || 0;
+        const sibling = parseFloat(breakdown['Sibling Discount']) || 0;
+        // Zero, missing, or a positive line keeps the previous sum.
+        // Early bird must be a reduction (negative) before the percent moves.
+        if (tuition <= 0 || sibling >= 0 || earlyBird >= 0) return sibling;
+
+        const baseAfterEarlyBird = tuition + earlyBird;
+        if (baseAfterEarlyBird <= 0) return sibling;
+
+        const apiAbs = Math.abs(sibling);
+        const percentOf = (amount, base) => (amount / base) * 100;
+        const isWholePercent = (percent) => Math.abs(percent - Math.round(percent)) < 0.001;
+
+        const percentOnFullTuition = percentOf(apiAbs, tuition);
+        const percentOnReduced = percentOf(apiAbs, baseAfterEarlyBird);
+
+        // Already a whole percent of tuition after early bird: API matches Stripe.
+        if (isWholePercent(percentOnReduced) && !isWholePercent(percentOnFullTuition)) {
+            return sibling;
+        }
+        // Flat amounts and other non-percent discounts stay as sent.
+        if (!isWholePercent(percentOnFullTuition)) return sibling;
+
+        const percent = Math.round(percentOnFullTuition);
+        const corrected = -(Math.round(baseAfterEarlyBird * percent) / 100);
+        if (Math.abs(corrected - sibling) < 0.005) return sibling;
+        return corrected;
+    }
+
+    /**
      * Shows invoice breakdown modal and sets up close functionality
      * @param {HTMLElement} modal - The invoice breakdown modal element
      * @param {Object} invoice - Invoice data to display
@@ -2450,11 +2487,12 @@ class Portal {
                 }
             }
 
-            // invoice-breakdown-data="sibling-discount"
+            // Sibling % applies after early bird, matching the Stripe charge.
+            const siblingDiscount = this.siblingDiscountAfterEarlyBird(breakdown);
             const siblingDiscountEl = modal.querySelector('[invoice-breakdown-data="sibling-discount"]');
             if (siblingDiscountEl && breakdown['Sibling Discount'] !== undefined) {
-                siblingDiscountEl.textContent = formatCurrency(breakdown['Sibling Discount']);
-                if(breakdown['Sibling Discount'] == 0){
+                siblingDiscountEl.textContent = formatCurrency(siblingDiscount);
+                if(siblingDiscount == 0){
                     siblingDiscountEl.parentElement.style.display = 'none';
                 } else {
                     siblingDiscountEl.parentElement.style.display = 'flex';
@@ -2480,7 +2518,7 @@ class Portal {
                 if (breakdown['Semester Tuition'] !== undefined) total += breakdown['Semester Tuition'];
                 if (breakdown['Early Bird'] !== undefined) total += breakdown['Early Bird'];
                 if (breakdown['New Student Fee'] !== undefined) total += breakdown['New Student Fee'];
-                if (breakdown['Sibling Discount'] !== undefined) total += breakdown['Sibling Discount'];
+                if (breakdown['Sibling Discount'] !== undefined) total += siblingDiscount;
                 if (breakdown['Deposit'] !== undefined) total -= Math.abs(breakdown['Deposit']); // Subtract deposit
                 total -= appliedCredits;
 
