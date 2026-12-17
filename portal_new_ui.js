@@ -15,6 +15,17 @@ class Portal {
      */
     constructor(data, onReady) {
         this.data = data; // Store configuration data
+        // Admin peek: URL testMemberId wins so we don't load the Memberstack session's family
+        if (window.BdcPortalPeek && typeof window.BdcPortalPeek.applyPeekMemberIdToData === "function") {
+            window.BdcPortalPeek.applyPeekMemberIdToData(this.data);
+        } else {
+            try {
+                var peekParams = new URLSearchParams(window.location.search);
+                // Leftover testMemberId must not change a normal Memberstack session
+                var peekId = peekParams.get("testMemberId");
+                if (peekId && peekParams.get("peekToken")) this.data.memberId = peekId;
+            } catch (e) { /* keep embed memberId */ }
+        }
         this.spinner = document.getElementById("half-circle-spinner"); // Loading spinner element
         this.onReady = onReady; // Callback function for when portal is ready
         this.memberCreditBalance = 0; // Wallet credits auto-applied to invoice remaining
@@ -2889,20 +2900,6 @@ class Portal {
 }
 
 document.addEventListener("DOMContentLoaded", function () {
-  console.log("start debugging memberstack token");
-// 1. Dump the object your script already uses — look for any token/jwt field
-console.log(JSON.parse(localStorage.getItem("memberstack")));
-
-// 2. List every localStorage key — look for _ms-mid or anything token-like
-console.log(Object.keys(localStorage));
-
-// 3. Cookies — Memberstack 2.0 stores the JWT in _ms-mid
-console.log(document.cookie);
-
-// 4. Is the 2.0 SDK present at all?
-console.log(typeof window.$memberstackDom, typeof window.MemberStack);
-
-console.log("end debugging memberstack token");
   setupNextRecommModalEvents();
   // Boot sets window.globalMemberId on a later DOMContentLoaded listener.
   whenPortalMemberReady(checkStudentDetailsAndShowModal);
@@ -2912,14 +2909,18 @@ console.log("end debugging memberstack token");
 // portal_dashboard_boot.js sets window.globalMemberId after this script's listener.
 // Wait for it so getMissingStudentDetails is not called with an empty id.
 function whenPortalMemberReady(run) {
-  if (window.globalMemberId) {
+  // Peek boot can set the member id before BDC_API is ready — wait for both
+  function portalMemberAndApiReady() {
+    return window.globalMemberId && window.BDC_API && window.BDC_API.member;
+  }
+  if (portalMemberAndApiReady()) {
     run();
     return;
   }
   let tries = 0;
   const timer = setInterval(() => {
     tries += 1;
-    if (window.globalMemberId) {
+    if (portalMemberAndApiReady()) {
       clearInterval(timer);
       run();
     } else if (tries >= 80) {
@@ -2958,9 +2959,14 @@ function setupNextRecommModalEvents() {
 // Test account: popup must always open for this webflow member id, ignoring the 24h cooldown
 const ALWAYS_SHOW_STUDENT_MODAL_MEMBER_ID = '6a9e96c795b6a4966ba92dd3';  // vipin.y@vsple.com
 
+/** Webflow embed must set window.globalMemberId (peek URL or Memberstack). */
+function portalGlobalMemberId() {
+  return (typeof window !== 'undefined' && window.globalMemberId) || '';
+}
+
 // 24h cooldown for everyone except the test member. Same gate as before the parent form.
 function canShowStudentModal() {
-  if (window.globalMemberId === ALWAYS_SHOW_STUDENT_MODAL_MEMBER_ID) return true;
+  if (portalGlobalMemberId() === ALWAYS_SHOW_STUDENT_MODAL_MEMBER_ID) return true;
 
   const lastShown = localStorage.getItem('studDetailsModalShownAt');
   if (!lastShown) return true;
@@ -3346,12 +3352,22 @@ async function submitParentDetailsOnly(saveButton) {
 // Opens the details modal. Student missing/review behavior is unchanged; parent is an extra section.
 //Function 2
 async function checkStudentDetailsAndShowModal() {
+  // Skip deny/login pages and peeks that have not set a member id yet
+  var path = (window.location.pathname || "").toLowerCase();
+  if (path.indexOf("login-admit-account") !== -1 || path.indexOf("/log-in") !== -1) {
+    return;
+  }
+  var memberId = portalGlobalMemberId();
+  var apiBase = window.BDC_API && window.BDC_API.member;
+  if (!memberId || !apiBase) return;
 
   //  already shown within 24 hours
   if (!canShowStudentModal()) return;
-  const apiURL = `${window.BDC_API.member}getMissingStudentDetails/${window.globalMemberId}`;
-/* const apiURL = `https://mxqvqi3685.execute-api.us-east-1.amazonaws.com/prod/camp/getStudentDetails/${window.globalMemberId}`;*/
+  const apiURL = `${apiBase}getMissingStudentDetails/${memberId}`;
+  /* const apiURL = `https://mxqvqi3685.execute-api.us-east-1.amazonaws.com/prod/camp/getStudentDetails/${memberId}`;*/
+  try {
   const res = await bdcFetch(apiURL);
+  if (!res || !res.ok) return;
   const data = await res.json();
 
   // API returns student buckets plus the logged-in parent's blank fields:
@@ -3418,6 +3434,9 @@ async function checkStudentDetailsAndShowModal() {
     parentWrapper.style.setProperty('display', 'none');
   }
   syncParentSaveVisibility();
+  } catch (e) {
+    console.warn("checkStudentDetailsAndShowModal skipped", e);
+  }
 }
 
 // Clones the ".complete-stud-details-form" template inside the given form
@@ -3791,7 +3810,7 @@ function attachStudDetailsFormHandler(formId, options = {}) {
    setLoading(true);
 
     try {
-      const payload = { memberId: window.globalMemberId, students };
+      const payload = { memberId: portalGlobalMemberId(), students };
 
       if (parentCheck.include) {
         payload.parent = parentCheck.parent;

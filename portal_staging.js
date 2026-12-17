@@ -15,6 +15,17 @@ class Portal {
      */
     constructor(data, onReady) {
         this.data = data; // Store configuration data
+        // Admin peek: URL testMemberId wins so we don't load the Memberstack session's family
+        if (window.BdcPortalPeek && typeof window.BdcPortalPeek.applyPeekMemberIdToData === "function") {
+            window.BdcPortalPeek.applyPeekMemberIdToData(this.data);
+        } else {
+            try {
+                var peekParams = new URLSearchParams(window.location.search);
+                // Leftover testMemberId must not change a normal Memberstack session
+                var peekId = peekParams.get("testMemberId");
+                if (peekId && peekParams.get("peekToken")) this.data.memberId = peekId;
+            } catch (e) { /* keep embed memberId */ }
+        }
         this.spinner = document.getElementById("half-circle-spinner"); // Loading spinner element
         this.onReady = onReady; // Callback function for when portal is ready
         this.render(); // Start rendering the portal
