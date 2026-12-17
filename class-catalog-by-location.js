@@ -1,6 +1,6 @@
 /*
 
-Purpose: Renders the per-location class catalog on program location pages (Fort Lee, Westchester, Online, Livingston, Glen Rock, etc). Fetches class details for one location from the API, clones a Webflow template card once per class, fills in schedule/timing/prerequisite data, powers the syllabus preview modal, renders the Summer offering cards, and drives the location detail dropdown toggle.
+Purpose: Renders the per-location class catalog on program location pages (Fort Lee, Westchester, Online, Livingston, Glen Rock, etc). Fetches class details for one location from the API, clones a Webflow template card once per class, fills in schedule/timing/prerequisite data, powers the syllabus preview modal, sets the catalog heading from getCurrentYearAndSession, renders the Summer offering cards, and drives the location detail dropdown toggle.
 
 Brief Logic: Reads the target location's ID from window.CATALOG_LOCATION_ID (set per-page before this script loads), activates the first schedule tab, shows the site spinner while getClassDetails loads, clones the static catalog card template in each grades tab (5–8 vs 9+), fills in times/labels/register links, and wires up the syllabus modal. Separately fetches getSummerOffering for the same location and clones the summer catalog card template once per program. Also wires up the collapsible .location-header-dropdown-wapper toggle for the location detail grid.
 
@@ -35,6 +35,13 @@ Are there any dependent JS files: No — expects getMemberstackToken/window.BDC_
     Saturday: [".class-sat"]
   };
   const DAY_ORDER = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+
+  // getClassDetails sessionId → catalog label.
+  const SESSION_NAME_BY_ID = {
+    1: "Winter/Spring",
+    2: "Summer",
+    3: "Fall"
+  };
 
   // Show the site spinner in the catalog tabs while class data loads.
   function ensureSpinner() {
@@ -302,10 +309,54 @@ Are there any dependent JS files: No — expects getMemberstackToken/window.BDC_
     });
   }
 
+  function getSessionName(sessionId) {
+    const id = Number(sessionId);
+    return SESSION_NAME_BY_ID[id] || "";
+  }
+
+  // "#location-class-catalog-heading" → "{classSessionName} {classYearId} Class Catalog".
+  async function renderCatalogHeading() {
+    const heading = document.getElementById("location-class-catalog-heading");
+    if (!heading) {
+      return;
+    }
+
+    try {
+      const { classSessionName, classYearId } = await fetchData("getCurrentYearAndSession");
+      if (!classSessionName || classYearId == null) {
+        return;
+      }
+
+      heading.textContent = `${classSessionName} ${classYearId} Class Catalog`;
+    } catch (error) {
+      console.error("Failed to render catalog heading:", error);
+    }
+  }
+
+  // "Semester: Winter/Spring"
+  function applySemesterLabel(cardEl, classItem, locationEntry) {
+    const sessionId =
+      (classItem && classItem.sessionId != null ? classItem.sessionId : null) ??
+      (locationEntry && locationEntry.sessionId != null ? locationEntry.sessionId : null);
+    const sessionName = getSessionName(sessionId);
+    if (!sessionName) {
+      return;
+    }
+
+    const semesterText = cardEl.querySelector(".fort-lee_semester-text");
+    const nameEl = semesterText
+      ? semesterText.querySelector(".fort-lee_semi-bold")
+      : cardEl.querySelector(".fort-lee_semester-text .fort-lee_semi-bold, .fort-lee_semi-bold");
+    if (nameEl) {
+      nameEl.textContent = sessionName;
+      return;
+    }
+
+    setTextIfFound(cardEl, ".semester-tab", `Semester: ${sessionName}`);
+  }
+
   // Fill API-driven fields, including prerequisite and suggested grades from getClassDetails.
   function fillCard(cardEl, classItem, locationEntry) {
-    const firstTiming = locationEntry.timing[0] || {};
-    const firstDay = firstTiming.day || "";
     const rootEl = getDetailWrapper(cardEl);
 
     setTextIfFound(cardEl, ".fort-lee_class-label", classItem.levelName || classItem.levelId || "");
@@ -314,7 +365,7 @@ Are there any dependent JS files: No — expects getMemberstackToken/window.BDC_
       ".fort-lee_schedule-text",
       `Weekly meeting times (${locationEntry.locationName || ""})`
     );
-    setTextIfFound(cardEl, ".semester-tab", firstDay ? `First day: ${firstDay}` : "Semester: Fall");
+    applySemesterLabel(cardEl, classItem, locationEntry);
     setAllTextIfFound(rootEl, ".prerequisite-text", classItem.prerequisites || "");
     setAllTextIfFound(rootEl, ".suggested_grade-text", classItem.suggestGrade || classItem.suggest_grade || "");
     applyRegisterLinks(rootEl, classItem.registerLink);
@@ -619,10 +670,14 @@ Are there any dependent JS files: No — expects getMemberstackToken/window.BDC_
   initSyllabusModal();
 
   if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", render);
+    document.addEventListener("DOMContentLoaded", () => {
+      renderCatalogHeading();
+      render();
+    });
     return;
   }
 
+  renderCatalogHeading();
   render();
 })();
 
@@ -796,21 +851,47 @@ Are there any dependent JS files: No — expects getMemberstackToken/window.BDC_
   }
 
   function fillSessionRow(sessionEl, session) {
-    setTextIfFound(sessionEl, ".summer-offering-session-text", session.summerSessionName || "");
+    // Prefer Parent → Leaf when the API sends displaySessionName for sub-sessions.
+    setTextIfFound(
+      sessionEl,
+      ".summer-offering-session-text",
+      session.displaySessionName || session.summerSessionName || ""
+    );
     setTextIfFound(sessionEl, ".session-timing-text", formatDateRange(session.startDate, session.endDate));
     setTextIfFound(sessionEl, ".summer-week-text", formatWeeks(session.startDate, session.endDate));
   }
 
-  // Clone the single .location-session-wapper template once per sessionDetails entry.
-  function renderSessions(cardEl, sessionDetails) {
+  // Nested API: mains in sessions[], one-week leaves in sessions[].subsessions[].
+  // Flatten so the existing single-row Webflow template can still render.
+  function flattenOfferingSessions(sessions) {
+    const rows = [];
+    (Array.isArray(sessions) ? sessions : []).forEach((session) => {
+      rows.push(session);
+      (Array.isArray(session.subsessions) ? session.subsessions : []).forEach((sub) => {
+        rows.push({
+          summerSessionName: sub.summerSessionName
+            ? `${session.summerSessionName || "Session"} → ${sub.summerSessionName}`
+            : sub.date || "",
+          startDate: sub.startDate,
+          endDate: sub.endDate,
+          summerSessionId: sub.summerSessionId,
+          location: sub.location,
+          leftSpot: sub.leftSpot,
+        });
+      });
+    });
+    return rows;
+  }
+
+  // Clone the single .location-session-wapper template once per session / subsession row.
+  function renderSessions(cardEl, sessions) {
     const grid = cardEl.querySelector(`.${GRID_CLASS}`);
     const templateSession = grid ? grid.querySelector(`.${SESSION_CLASS}`) : null;
     if (!grid || !templateSession) {
       return;
     }
 
-    const sessions = Array.isArray(sessionDetails) ? sessionDetails : [];
-    sessions.forEach((session) => {
+    flattenOfferingSessions(sessions).forEach((session) => {
       const sessionEl = templateSession.cloneNode(true);
       fillSessionRow(sessionEl, session);
       grid.appendChild(sessionEl);
@@ -823,7 +904,8 @@ Are there any dependent JS files: No — expects getMemberstackToken/window.BDC_
     setTextIfFound(cardEl, ".class-level-text", program.programName || "");
     setAllTextIfFound(cardEl, ".summer-timing-text", `Timing : ${program.timing || ""}`);
     setAllTextIfFound(cardEl, ".summer-grade-text", `Suggested Grades: ${program.suggest_grade || ""}`);
-    renderSessions(cardEl, program.sessionDetails);
+    // Prefer nested sessions[]; keep sessionDetails for older offering responses.
+    renderSessions(cardEl, program.sessions || program.sessionDetails);
 
     const registerBtn = cardEl.querySelector("#summer-register-btn");
     if (registerBtn) {
@@ -859,7 +941,17 @@ Are there any dependent JS files: No — expects getMemberstackToken/window.BDC_
 
     try {
       const apiData = await fetchData(SUMMER_OFFERING_ENDPOINT);
-      const rawPrograms = Array.isArray(apiData.summerOfferingData) ? apiData.summerOfferingData : [];
+      // Nested shape is a program array. Older one-week/two-week object is flattened.
+      // New shape: { "one-week": [...], "two-week": [...] }. Older flat arrays still work.
+      const offering = apiData.summerOfferingData;
+      let rawPrograms = [];
+      if (Array.isArray(offering)) {
+        rawPrograms = offering;
+      } else if (offering && typeof offering === "object") {
+        rawPrograms = []
+          .concat(Array.isArray(offering["two-week"]) ? offering["two-week"] : [])
+          .concat(Array.isArray(offering["one-week"]) ? offering["one-week"] : []);
+      }
       const programs = sortProgramsByOrder(rawPrograms);
 
       programs.forEach((program) => {

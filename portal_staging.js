@@ -20,8 +20,10 @@ class Portal {
             window.BdcPortalPeek.applyPeekMemberIdToData(this.data);
         } else {
             try {
-                var peekId = new URLSearchParams(window.location.search).get("testMemberId");
-                if (peekId) this.data.memberId = peekId;
+                var peekParams = new URLSearchParams(window.location.search);
+                // Leftover testMemberId must not change a normal Memberstack session
+                var peekId = peekParams.get("testMemberId");
+                if (peekId && peekParams.get("peekToken")) this.data.memberId = peekId;
             } catch (e) { /* keep embed memberId */ }
         }
         this.spinner = document.getElementById("half-circle-spinner"); // Loading spinner element

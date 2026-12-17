@@ -5,12 +5,15 @@ Brief Logic: Replaces the broken Webflow inline script that required Memberstack
 read local-only testMemberId/globalMemberId (ReferenceError). Peek runs without login;
 normal members still need Memberstack.
 
+Sidebar embed is shared across every portal page, so this file also loads on
+payment-history / millions / etc. Those pages do not load Portal — exit quietly
+and let that page's own boot (e.g. PaymentHistory.bootFromWebflow) own the page.
+
 dependent-files: portal_admin_peek.js (before this), portal_new_ui.js (Portal class),
 window.BDC_API.member / communication
 
-Webflow: remove the inline script under portal_new_ui.js that does
-`if (memberstack) { ... new Portal ... } else { redirect log-in }`.
-Load this file instead, AFTER portal_new_ui.js:
+Webflow: on dashboard, load AFTER portal_new_ui.js. Safe to leave in the shared
+sidebar symbol on other portal pages.
 
   <script src="https://cdn.jsdelivr.net/gh/sk1840939/bcdc@COMMIT/portal_admin_peek.js"></script>
   ... sidebar / utils ...
@@ -39,8 +42,12 @@ Load this file instead, AFTER portal_new_ui.js:
   }
 
   function startPortal(memberId, accountEmail) {
-    if (!memberId || typeof Portal !== "function") {
-      console.error("portal_dashboard_boot: Portal class or memberId missing", memberId);
+    if (typeof Portal !== "function") {
+      // Shared sidebar runs this on non-dashboard pages — not an error
+      return;
+    }
+    if (!memberId) {
+      console.error("portal_dashboard_boot: memberId missing");
       return;
     }
     if (window.__bdcPortalStarted) return;
@@ -70,6 +77,11 @@ Load this file instead, AFTER portal_new_ui.js:
   }
 
   async function boot() {
+    // Shared sidebar embed: skip entirely when this is not the dashboard page
+    if (typeof Portal !== "function") {
+      return;
+    }
+
     var testMemberId = qs("testMemberId");
     var testAccountEmail = qs("testAccountEmail");
     var peekToken = qs("peekToken");
