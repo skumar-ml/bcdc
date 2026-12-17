@@ -109,6 +109,10 @@ for (const file of ["portal_new_ui.js", "portal_staging.js"]) {
     otherTerm.map((o) => o.id).join(",") === "X,customizedtrack,2A");
 
   check(file + " stored array is not mutated", rec.levels.length === 3);
+  check(file + " active offer keeps the early-bird sentence",
+    portal.recommendedEnrollSentence(true) === "It's time to enroll in the next semester. Lock in your spot early and save with our Early Bird Discounts.");
+  check(file + " ended offer keeps the enroll line without the discount claim",
+    portal.recommendedEnrollSentence(false) === "It's time to enroll in the next semester.");
 }
 
 console.log(FAILS.length ? FAILS.length + " FAILED" : "ALL PASS");

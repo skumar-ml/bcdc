@@ -598,126 +598,56 @@ class Portal {
             }
         }
 
-        // Drop cards cloned on the previous render before rebuilding the list.
-        this.clearRecommendedClones(tabPane);
-
-        // Implement new button visibility logic
-        this.updateButtonVisibility(bundleContainer, displayRecommended, timeBasedVisibility, studentData);
-
         if (isRecommendedEmpty || !showRecommendedSection) {
             if (recommendedSection) recommendedSection.style.display = 'none';
             return;
         }
 
-        // One full recommended block per remaining level, not a joined "A or B" line.
-        const cards = this.recommendedCards(tabPane, recommendedSection, recommendedOptions.length);
-        const earlyBirdDeadline = recommendedLevel && recommendedLevel.earlyBirdDeadlineDate;
-        recommendedOptions.forEach((option, index) => {
-            this.renderRecommendedCard(
-                cards[index],
-                student,
-                studentData,
-                recommendedLevel,
-                option,
-                timeBasedVisibility,
-                earlyBirdDeadline
-            );
-        });
+        // One recommended block. Remaining levels share the "A or B" line.
+        const textEls = recommendedSection.querySelectorAll('[data-portal="next-recomm-prog-text"]');
+        if (!textEls || textEls.length === 0) return;
 
-        // Modal opens on the first card until Learn More picks a specific level.
-        this.updateModalContent(
-            student,
-            this.withRecommendedOptions(recommendedLevel, recommendedOptions.slice(0, 1)),
-            tabPane,
-            studentData
-        );
-    }
-    /**
-     * Remove recommendation cards cloned for extra levels on the last render.
-     */
-    clearRecommendedClones(tabPane) {
-        if (!tabPane || !tabPane.querySelectorAll) return;
-        // Put wrapped cards back before removing the extra level blocks.
-        tabPane.querySelectorAll('[data-recomm-block="1"]').forEach((wrap) => {
-            const shell = wrap.previousElementSibling && wrap.previousElementSibling.matches('[data-pre-registration="container"]')
-                ? wrap.previousElementSibling
-                : tabPane.querySelector('[data-pre-registration="container"]');
-            if (shell) {
-                while (wrap.firstChild) shell.appendChild(wrap.firstChild);
-            }
-            wrap.remove();
-        });
-        tabPane.querySelectorAll('.next-recomm-prog-container[data-recomm-clone="1"]').forEach((el) => el.remove());
-        tabPane.querySelectorAll('.next-recomm-buttons-left[data-recomm-clone="1"]').forEach((el) => el.remove());
-        const shell = tabPane.querySelector('[data-pre-registration="container"]');
-        if (shell && shell.dataset.recommShellHidden === '1') {
-            shell.style.display = '';
-            delete shell.dataset.recommShellHidden;
+        const sessionYear = [recommendedLevel.session, recommendedLevel.year].filter(Boolean).join(' ');
+        const levelLabel = this.recommendedLevelLabel(recommendedOptions);
+
+        let displayText = '';
+        if (sessionYear && levelLabel) displayText = `${sessionYear} | ${levelLabel}`;
+        else if (sessionYear) displayText = sessionYear;
+        else if (levelLabel) displayText = levelLabel;
+        else if (recommendedLevel.grade) displayText = recommendedLevel.grade;
+
+        if (!displayText) {
+            recommendedSection.style.display = 'none';
         }
-    }
-    /**
-     * Clone the Webflow recommended card once per level. The first card stays the template.
-     */
-    recommendedCards(tabPane, template, count) {
-        const cards = [template];
-        const templateButtons = this.recommendedButtonRow(template);
-        let anchor = templateButtons || template;
-        for (let i = 1; i < count; i++) {
-            const clone = template.cloneNode(true);
-            clone.setAttribute('data-recomm-clone', '1');
-            // Duplicate ids would keep Register Now and Learn More pointed at the first card.
-            clone.querySelectorAll('[id]').forEach((el) => el.removeAttribute('id'));
-            anchor.insertAdjacentElement('afterend', clone);
-            anchor = clone;
-            if (templateButtons) {
-                const buttonClone = templateButtons.cloneNode(true);
-                buttonClone.setAttribute('data-recomm-clone', '1');
-                buttonClone.querySelectorAll('[id]').forEach((el) => el.removeAttribute('id'));
-                clone.insertAdjacentElement('afterend', buttonClone);
-                anchor = buttonClone;
-            }
-            cards.push(clone);
-        }
-        if (count > 1) this.separateRecommendedBlocks(tabPane, cards);
-        return cards;
+
+        // First element is the headline line we want to update
+        textEls[0].textContent = displayText;
+
+        // Implement new button visibility logic
+        this.updateButtonVisibility(bundleContainer, displayRecommended, timeBasedVisibility, studentData);
+
+        // Update modal content and add click event for Learn More button
+        this.updateModalContent(student, displayRecommended, tabPane, studentData);
+        this.addLearnMoreClickEvent(bundleContainer, student, displayRecommended, studentData);
+
+        const earlyBirdDeadline = recommendedLevel && recommendedLevel.earlyBirdDeadlineDate;
+        this.syncEarlyBirdOffer(recommendedSection, earlyBirdDeadline);
+        // Several remaining levels turn Register Now into a dropdown.
+        this.updateEnrollNowLinks(bundleContainer, displayRecommended, tabPane, studentData);
     }
     /**
      * Button row sits beside the Webflow card, not inside it.
      */
     recommendedButtonRow(card) {
-        const next = card && card.nextElementSibling;
+        const section = card && card.querySelector ? card.querySelector('.next-recomm-prog-container') : null;
+        const host = section || card;
+        const next = host && host.nextElementSibling;
         if (next && next.classList && next.classList.contains('next-recomm-buttons-left')) return next;
+        if (card && card.querySelector) return card.querySelector('.next-recomm-buttons-left');
         return null;
     }
     /**
-     * Give each level its own bordered block so two recommendations are not one combined card.
-     */
-    separateRecommendedBlocks(tabPane, cards) {
-        const shell = tabPane.querySelector('[data-pre-registration="container"]');
-        if (!shell) return;
-        let anchor = shell;
-        cards.forEach((card) => {
-            const buttons = this.recommendedButtonRow(card);
-            const wrap = document.createElement('div');
-            wrap.className = shell.className;
-            wrap.setAttribute('data-recomm-block', '1');
-            wrap.style.marginTop = '16px';
-            // Webflow hides the bundle wrapper until script shows it.
-            wrap.style.display = 'block';
-            anchor.insertAdjacentElement('afterend', wrap);
-            wrap.appendChild(card);
-            if (buttons) wrap.appendChild(buttons);
-            anchor = wrap;
-        });
-        const preReg = shell.querySelector('.pre-reg-container');
-        const preRegVisible = preReg && preReg.style.display !== 'none' && getComputedStyle(preReg).display !== 'none';
-        if (!preRegVisible) {
-            shell.style.display = 'none';
-            shell.dataset.recommShellHidden = '1';
-        }
-    }
-    /**
-     * Register Now button on one recommended card, including clones whose ids were removed.
+     * Register Now button on the recommended block, including the sibling button row.
      */
     recommendedRegisterButton(card) {
         if (!card) return null;
@@ -725,36 +655,15 @@ class Portal {
         return row.querySelector('#enroll-now-btn-2')
             || row.querySelector('a.main-button:not([data-portal="next-recomm-learn-more"])');
     }
+
     /**
-     * Fill one recommended card for a single level and wire its buttons.
+     * Enroll sentence on the recommended card. After early bird, keep the line and drop the discount claim.
      */
-    renderRecommendedCard(card, student, studentData, recommendedLevel, option, timeBasedVisibility, earlyBirdDeadline) {
-        if (!card || !option) return;
-        const single = this.withRecommendedOptions(recommendedLevel, [option]);
-        const studentName = student && student.studentDetail ? student.studentDetail.studentName : '';
-        const title = card.querySelector('.next-recomm-prog-title');
-        if (title && studentName) {
-            title.textContent = `Next Recommended Program for ${studentName}`;
+    recommendedEnrollSentence(offerActive) {
+        if (offerActive) {
+            return "It's time to enroll in the next semester. Lock in your spot early and save with our Early Bird Discounts.";
         }
-
-        const textEls = card.querySelectorAll('[data-portal="next-recomm-prog-text"]');
-        const sessionYear = [recommendedLevel.session, recommendedLevel.year].filter(Boolean).join(' ');
-        const levelLabel = option.name || '';
-        let displayText = '';
-        if (sessionYear && levelLabel) displayText = `${sessionYear} | ${levelLabel}`;
-        else if (levelLabel) displayText = levelLabel;
-        else if (sessionYear) displayText = sessionYear;
-        else if (recommendedLevel.grade) displayText = recommendedLevel.grade;
-        if (textEls[0]) textEls[0].textContent = displayText;
-        card.style.display = displayText ? '' : 'none';
-
-        this.updateButtonVisibility(card, single, timeBasedVisibility, studentData);
-        const registerBtn = this.recommendedRegisterButton(card);
-        const fallbackUrl = option.url || 'https://www.bergendebate.com/classes-overview';
-        // Each card registers for its own level, so Register Now is a direct link.
-        this.applyRecommendedEnrollControl(registerBtn, [option], fallbackUrl);
-        this.addLearnMoreClickEvent(card, student, single, studentData);
-        this.syncEarlyBirdOffer(card, earlyBirdDeadline);
+        return "It's time to enroll in the next semester.";
     }
     /**
      * True only while the early-bird deadline is still in the future.
@@ -765,7 +674,7 @@ class Portal {
         return !isNaN(parsed.getTime()) && parsed.getTime() > Date.now();
     }
     /**
-     * Show or hide the early-bird badge, countdown, and discount sentence.
+     * Hide the early-bird badge and countdown after the offer, and rewrite the enroll sentence.
      */
     setEarlyBirdOfferVisible(contextEl, visible) {
         if (!contextEl) return;
@@ -776,13 +685,17 @@ class Portal {
         const offerWrap = offerLabel && offerLabel.closest('.next-recomm-prog-flex-wrapper');
         if (offerWrap) offerWrap.style.display = display;
         const texts = contextEl.querySelectorAll('[data-portal="next-recomm-prog-text"]');
-        // Webflow's second recommended line is the Early Bird Discounts sentence.
-        if (texts.length > 1) texts[1].style.display = display;
+        // Keep the enroll line. After early bird, change the sentence instead of removing it.
+        if (texts.length > 1) {
+            texts[1].style.display = '';
+            texts[1].textContent = this.recommendedEnrollSentence(visible);
+        }
         const modalOffer = contextEl.querySelector('.early-bird-info-rounded-div');
         if (modalOffer) modalOffer.style.display = display;
     }
+
     /**
-     * Keep the early-bird line only while the offer countdown is still running.
+     * Show the live early-bird offer, or rewrite the enroll sentence after it ends.
      */
     syncEarlyBirdOffer(contextEl, deadlineString) {
         if (!contextEl) return;
@@ -1119,7 +1032,8 @@ class Portal {
 
         const enrollButtons = document.getElementById('enroll-now-btn');
         this.applyRecommendedEnrollControl(enrollButtons, hasRecommendedCondition ? options : [], fallbackUrl);
-        // Card Register Now links are set per level in renderRecommendedCard.
+        const enrollButtons2 = tabPane && tabPane.querySelector ? tabPane.querySelector('#enroll-now-btn-2') : null;
+        this.applyRecommendedEnrollControl(enrollButtons2, hasRecommendedCondition ? options : [], fallbackUrl);
     }
     /**
      * Point Register Now / Enroll Now at one program, or a dropdown when several remain.
@@ -1129,6 +1043,10 @@ class Portal {
         const wrap = button.parentElement;
         if (wrap) {
             wrap.querySelectorAll('[data-recomm-level-menu]').forEach((el) => el.remove());
+            if (wrap._recommMenuCloser) {
+                document.removeEventListener('click', wrap._recommMenuCloser);
+                wrap._recommMenuCloser = null;
+            }
         }
         button.onclick = null;
         if (!options || options.length <= 1) {
@@ -1140,6 +1058,7 @@ class Portal {
         button.removeAttribute('target');
         button.onclick = (event) => {
             event.preventDefault();
+            event.stopPropagation();
             const existing = wrap && wrap.querySelector('[data-recomm-level-menu]');
             if (existing) {
                 existing.remove();
@@ -1147,17 +1066,31 @@ class Portal {
             }
             const menu = document.createElement('div');
             menu.setAttribute('data-recomm-level-menu', '1');
-            menu.style.cssText = 'display:flex;flex-direction:column;gap:6px;margin-top:8px;';
+            // Dropdown sits under Register Now so the parent can pick one remaining level.
+            menu.style.cssText = 'position:absolute;z-index:20;min-width:168px;margin-top:6px;padding:6px 0;background:#fff;border:1px solid #e4d4d7;border-radius:12px;box-shadow:0 8px 20px rgba(80,20,30,0.12);';
             options.forEach((option) => {
                 const link = document.createElement('a');
                 link.href = option.url;
                 link.target = '_blank';
                 link.textContent = option.name;
+                link.style.cssText = 'display:block;padding:8px 14px;color:#6b2430;text-decoration:none;font-weight:600;';
                 menu.appendChild(link);
             });
-            if (wrap) wrap.appendChild(menu);
+            if (wrap) {
+                wrap.style.position = 'relative';
+                wrap.appendChild(menu);
+                wrap._recommMenuCloser = (closeEvent) => {
+                    if (!wrap.contains(closeEvent.target)) {
+                        menu.remove();
+                        document.removeEventListener('click', wrap._recommMenuCloser);
+                        wrap._recommMenuCloser = null;
+                    }
+                };
+                setTimeout(() => document.addEventListener('click', wrap._recommMenuCloser), 0);
+            }
         };
     }
+
     /**
      * Adds click event listener to Learn More button
      * @param {HTMLElement} recommendedSection - The recommended section element
@@ -1223,7 +1156,7 @@ class Portal {
                 if (secondsEl) secondsEl.textContent = '00';
                 clearInterval(contextEl._countdownInterval);
                 contextEl._countdownInterval = null;
-                // Offer ended, so hide the early-bird line instead of leaving a zero timer.
+                // Offer ended, so rewrite the enroll sentence instead of leaving a zero timer.
                 this.setEarlyBirdOfferVisible(contextEl, false);
                 return;
             }
