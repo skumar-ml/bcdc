@@ -15,6 +15,17 @@ class Portal {
      */
     constructor(data, onReady) {
         this.data = data; // Store configuration data
+        // Admin peek: URL testMemberId wins so we don't load the Memberstack session's family
+        if (window.BdcPortalPeek && typeof window.BdcPortalPeek.applyPeekMemberIdToData === "function") {
+            window.BdcPortalPeek.applyPeekMemberIdToData(this.data);
+        } else {
+            try {
+                var peekParams = new URLSearchParams(window.location.search);
+                // Leftover testMemberId must not change a normal Memberstack session
+                var peekId = peekParams.get("testMemberId");
+                if (peekId && peekParams.get("peekToken")) this.data.memberId = peekId;
+            } catch (e) { /* keep embed memberId */ }
+        }
         this.spinner = document.getElementById("half-circle-spinner"); // Loading spinner element
         this.onReady = onReady; // Callback function for when portal is ready
         this.memberCreditBalance = 0; // Wallet credits auto-applied to invoice remaining
@@ -2964,24 +2975,34 @@ class Portal {
 }
 
 document.addEventListener("DOMContentLoaded", function () {
-  console.log("start debugging memberstack token");
-// 1. Dump the object your script already uses — look for any token/jwt field
-console.log(JSON.parse(localStorage.getItem("memberstack")));
-
-// 2. List every localStorage key — look for _ms-mid or anything token-like
-console.log(Object.keys(localStorage));
-
-// 3. Cookies — Memberstack 2.0 stores the JWT in _ms-mid
-console.log(document.cookie);
-
-// 4. Is the 2.0 SDK present at all?
-console.log(typeof window.$memberstackDom, typeof window.MemberStack);
-
-console.log("end debugging memberstack token");
   setupNextRecommModalEvents();
-  checkStudentDetailsAndShowModal();
+  // Boot sets window.globalMemberId on a later DOMContentLoaded listener.
+  whenPortalMemberReady(checkStudentDetailsAndShowModal);
   //console.log("Function Called");
 });
+
+// portal_dashboard_boot.js sets window.globalMemberId after this script's listener.
+// Wait for it so getMissingStudentDetails is not called with an empty id.
+function whenPortalMemberReady(run) {
+  // Peek boot can set the member id before BDC_API is ready — wait for both
+  function portalMemberAndApiReady() {
+    return window.globalMemberId && window.BDC_API && window.BDC_API.member;
+  }
+  if (portalMemberAndApiReady()) {
+    run();
+    return;
+  }
+  let tries = 0;
+  const timer = setInterval(() => {
+    tries += 1;
+    if (portalMemberAndApiReady()) {
+      clearInterval(timer);
+      run();
+    } else if (tries >= 80) {
+      clearInterval(timer);
+    }
+  }, 50);
+}
 
 function setupNextRecommModalEvents() {
   const learnMoreButton = document.getElementById('next-recomm-learn-more');
@@ -3011,10 +3032,16 @@ function setupNextRecommModalEvents() {
 }
 
 // Test account: popup must always open for this webflow member id, ignoring the 24h cooldown
-const ALWAYS_SHOW_STUDENT_MODAL_MEMBER_ID = '6a4cce88069f10e3eabac0b3';
+const ALWAYS_SHOW_STUDENT_MODAL_MEMBER_ID = '6a9e96c795b6a4966ba92dd3';  // vipin.y@vsple.com
 
+/** Webflow embed must set window.globalMemberId (peek URL or Memberstack). */
+function portalGlobalMemberId() {
+  return (typeof window !== 'undefined' && window.globalMemberId) || '';
+}
+
+// 24h cooldown for everyone except the test member. Same gate as before the parent form.
 function canShowStudentModal() {
-  if (globalMemberId === ALWAYS_SHOW_STUDENT_MODAL_MEMBER_ID) return true;
+  if (portalGlobalMemberId() === ALWAYS_SHOW_STUDENT_MODAL_MEMBER_ID) return true;
 
   const lastShown = localStorage.getItem('studDetailsModalShownAt');
   if (!lastShown) return true;
@@ -3026,18 +3053,401 @@ function canShowStudentModal() {
   return diff > HOURS_24;
 }
 
+// Webflow #wf-form-Complete-parent-Details. data-parent values map to API keys.
+const PARENT_FORM_FIELDS = [
+  { attr: 'first-name', key: 'firstName', label: 'First name' },
+  { attr: 'last-name', key: 'lastName', label: 'Last name' },
+  { attr: 'email', key: 'email', label: 'Email' },
+  { attr: 'phone-number', key: 'phone', label: 'Phone number' },
+];
+
+// Strip formatting. A leading 1 on an 11-digit value is the US country code.
+function parentPhoneDigits(value) {
+  let digits = String(value || '').replace(/\D/g, '');
+  if (digits.length === 11 && digits.charAt(0) === '1') digits = digits.slice(1);
+  return digits;
+}
+
+// createAccount stores the phone as 201-555-0100. Empty string means it is not 10 digits yet.
+function formatParentPhone(value) {
+  const digits = parentPhoneDigits(value);
+  if (digits.length !== 10) return '';
+  return digits.slice(0, 3) + '-' + digits.slice(3, 6) + '-' + digits.slice(6);
+}
+
+// API sometimes sends the literal "null" for a blank profile field.
+function parentFieldText(value) {
+  const text = String(value ?? '').trim();
+  if (!text || text.toLowerCase() === 'null') return '';
+  return text;
+}
+
+function isValidParentEmail(email) {
+  return /^[^\s@]+@[^\s@]+\.[a-zA-Z]{2,}$/.test(email);
+}
+
+// Parent markup is the Webflow form. These lookups no-op on pages that do not have it yet.
+function parentDetailsForm() {
+  return document.getElementById('wf-form-Complete-parent-Details');
+}
+
+// Card marker from Webflow. Fall back to the form when the attribute sits on the form itself.
+function parentDetailsBlock() {
+  const form = parentDetailsForm();
+  if (!form) return null;
+  return form.querySelector('[data-parent-block="parent-form"]') || form;
+}
+
+// data-parent may be on the input or on its Webflow field wrapper.
+function parentFieldInput(root, attr) {
+  if (!root) return null;
+  const wanted = String(attr || '').trim().toLowerCase();
+  const el = Array.from(root.querySelectorAll('[data-parent]')).find((node) =>
+    (node.getAttribute('data-parent') || '').trim().toLowerCase() === wanted
+  );
+  if (!el) return null;
+  if (el.matches('input, textarea, select')) return el;
+  return el.querySelector('input, textarea, select');
+}
+
+// Prefer the parent card, then the rest of the parent form. Never reads student inputs.
+function parentInput(attr) {
+  const block = parentDetailsBlock();
+  const form = parentDetailsForm();
+  return parentFieldInput(block, attr) || (form !== block ? parentFieldInput(form, attr) : null);
+}
+
+function clearParentFieldError(input) {
+  if (!input) return;
+  input.classList.remove('field-invalid');
+  const wrap = input.parentElement || input;
+  const err = wrap.querySelector('.field-error');
+  if (err) err.remove();
+}
+
+function showParentFieldError(input, message) {
+  if (!input) return;
+  input.classList.add('field-invalid');
+  const wrap = input.parentElement || input;
+  let err = wrap.querySelector('.field-error');
+  if (!err) {
+    err = document.createElement('div');
+    err.className = 'field-error';
+    err.style.color = '#b42318';
+    err.style.fontSize = '12px';
+    err.style.marginTop = '6px';
+    wrap.appendChild(err);
+  }
+  err.textContent = message;
+}
+
+// Pending means the section is still on screen. Inline display:none is how Skip hides a section.
+function isDetailsSectionPending(wrapper) {
+  return !!wrapper && wrapper.style.display !== 'none';
+}
+
+// Hide only the parent block. Leave the modal open while a student section is still pending.
+function hideParentSectionAndMaybeClose() {
+  const section = document.getElementById('missing-parent-details-inner-wrapper');
+  if (section) section.style.display = 'none';
+  const missingWrapper = document.getElementById('missing-stud-details-inner-wrapper');
+  const reviewWrapper = document.getElementById('review-stud-details-inner-wrapper');
+  if (isDetailsSectionPending(missingWrapper) || isDetailsSectionPending(reviewWrapper)) return;
+  document.getElementById('complete-stud-details-modal')?.classList.remove('show');
+}
+
+function parentActions() {
+  const wrapper = document.getElementById('missing-parent-details-inner-wrapper');
+  return wrapper?.querySelector('.button-div') || null;
+}
+
+// The Webflow parent form has its own Save. Do not hide it when a student form is also open.
+function syncParentSaveVisibility() {
+  const actions = parentActions();
+  const section = document.getElementById('missing-parent-details-inner-wrapper');
+  if (!actions || !isDetailsSectionPending(section)) return;
+  actions.style.removeProperty('display');
+}
+
+// Search only inside one section so the parent Skip button cannot take the student Skip handler.
+function findSkipControl(root) {
+  if (!root) return null;
+  const byId = root.querySelector('#parent-skip-now, #review-skip-now, #skip-now');
+  if (byId) return byId;
+  return Array.from(root.querySelectorAll('a, button, input')).find((el) =>
+    /skip/i.test((el.value || el.textContent || '').trim())
+  ) || null;
+}
+
+// Original #skip-now lookup. Ignore it when that node now lives in the parent form.
+function skipControlOutsideParent(el) {
+  if (!el) return null;
+  const parentRoot = document.getElementById('missing-parent-details-inner-wrapper');
+  if (parentRoot && parentRoot.contains(el)) return null;
+  return el;
+}
+
+// Save button inside the parent form only. Student Save stays on its own form.
+function parentSaveButton(form) {
+  if (!form) return null;
+  return form.querySelector('.save-continue')
+    || form.querySelector('input[type="submit"], button[type="submit"]')
+    || Array.from(form.querySelectorAll('a, button, input')).find((el) =>
+      /save/i.test((el.value || el.textContent || '').trim())
+    )
+    || null;
+}
+
+function setParentSaveLoading(button, loading) {
+  if (!button) return;
+  const isInput = button.tagName === 'INPUT';
+  if (!button.dataset.origText) {
+    button.dataset.origText = isInput ? button.value : button.textContent;
+  }
+  if (isInput) button.value = loading ? 'Saving...' : (button.dataset.origText || button.value);
+  else button.textContent = loading ? 'Saving...' : (button.dataset.origText || button.textContent);
+  button.disabled = !!loading;
+  button.style.pointerEvents = loading ? 'none' : '';
+  if (loading) button.setAttribute('aria-busy', 'true');
+  else button.removeAttribute('aria-busy');
+}
+
+// Live mask only. Submit still requires 10 digits via formatParentPhone.
+function bindParentPhoneMask(input) {
+  if (!input || input.dataset.phoneMask === '1') return;
+  input.dataset.phoneMask = '1';
+  input.setAttribute('inputmode', 'tel');
+  input.addEventListener('input', () => {
+    const digits = parentPhoneDigits(input.value).slice(0, 10);
+    let formatted = digits;
+    if (digits.length > 6) formatted = digits.slice(0, 3) + '-' + digits.slice(3, 6) + '-' + digits.slice(6);
+    else if (digits.length > 3) formatted = digits.slice(0, 3) + '-' + digits.slice(3);
+    input.value = formatted;
+    clearParentFieldError(input);
+  });
+}
+
+// Keys from missingParentDetails.missingFields, stored on the card when it is filled.
+function missingParentKeys(block) {
+  try {
+    const parsed = JSON.parse(block?.dataset?.missingParentFields || '[]');
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+// Only missingFields are validated and sent back on createAccount.
+function validateVisibleParentDetails() {
+  const section = document.getElementById('missing-parent-details-inner-wrapper');
+  const block = parentDetailsBlock();
+  if (!section || !block || section.style.display === 'none') {
+    return { include: false, parent: null, error: false };
+  }
+
+  const missingKeys = missingParentKeys(block);
+  const parent = {};
+  let error = false;
+
+  PARENT_FORM_FIELDS.forEach((field) => {
+    const input = parentInput(field.attr);
+    if (!input || missingKeys.indexOf(field.key) === -1) return;
+    if (input.dataset.parentLocked === '1') return;
+    clearParentFieldError(input);
+    const value = parentFieldText(input.value);
+
+    if (field.key === 'phone') {
+      const formatted = formatParentPhone(value);
+      if (!formatted) {
+        showParentFieldError(
+          input,
+          parentPhoneDigits(value) ? 'Enter a 10-digit phone number' : 'Phone number is required.'
+        );
+        error = true;
+      } else {
+        parent.phone = formatted;
+      }
+      return;
+    }
+
+    if (field.key === 'email') {
+      if (!value) {
+        showParentFieldError(input, 'Email is required.');
+        error = true;
+      } else if (!isValidParentEmail(value)) {
+        showParentFieldError(input, 'Please enter a valid email address.');
+        error = true;
+      } else {
+        parent.email = value;
+      }
+      return;
+    }
+
+    if (!value) {
+      showParentFieldError(input, field.label + ' is required.');
+      error = true;
+    } else {
+      parent[field.key] = value;
+    }
+  });
+
+  if (error) section.scrollIntoView({ block: 'center' });
+  // Nothing to send (section hidden, or this page has no parent inputs). Leave the student payload unchanged.
+  if (!error && !Object.keys(parent).length) {
+    return { include: false, parent: null, error: false };
+  }
+  return { include: true, parent: parent, error: error };
+}
+
+// Fills the existing Webflow parent card. Does not create inputs.
+function renderParentDetailsSection(parentDetails) {
+  if (!parentDetails) return;
+  const wrapper = document.getElementById('missing-parent-details-inner-wrapper');
+  const form = parentDetailsForm();
+  const block = parentDetailsBlock();
+  if (!wrapper || !form || !block) {
+    // Old pages have no parent form. Hide the wrapper if it exists so student Save does not wait on it.
+    console.warn('Parent details block was not found in the page.', {
+      wrapper: !!wrapper,
+      form: !!form,
+      block: !!block,
+    });
+    if (wrapper) wrapper.style.setProperty('display', 'none');
+    return;
+  }
+
+  const missingKeys = Array.isArray(parentDetails.missingFields) ? parentDetails.missingFields : [];
+  if (!missingKeys.length) return;
+
+  wrapper.style.removeProperty('display');
+  if (block.classList.contains('complete-stud-details-form')) block.style.display = 'grid';
+  else block.style.removeProperty('display');
+
+  block.dataset.missingParentFields = JSON.stringify(missingKeys);
+  if (parentDetails.parentId) block.dataset.parentId = String(parentDetails.parentId);
+
+  PARENT_FORM_FIELDS.forEach((field) => {
+    const input = parentInput(field.attr);
+    if (!input) return;
+    const value = parentFieldText(parentDetails[field.key]);
+    const display = field.key === 'phone' && value ? (formatParentPhone(value) || value) : value;
+    input.value = display;
+    input.disabled = false;
+    input.readOnly = false;
+    input.removeAttribute('aria-readonly');
+    delete input.dataset.parentLocked;
+    clearParentFieldError(input);
+
+    // Account email is already on file. Keep it visible and locked.
+    if (field.key === 'email' && value) {
+      input.readOnly = true;
+      input.setAttribute('aria-readonly', 'true');
+      input.dataset.parentLocked = '1';
+    }
+
+    if (!input.dataset.parentBound) {
+      input.dataset.parentBound = '1';
+      input.addEventListener('input', () => clearParentFieldError(input));
+    }
+    if (field.key === 'phone') bindParentPhoneMask(input);
+  });
+
+  form.querySelector('.w-form-done')?.style.setProperty('display', 'none');
+  form.querySelector('.w-form-fail')?.style.setProperty('display', 'none');
+  attachParentDetailsFormHandler();
+  bindParentSkip();
+  syncParentSaveVisibility();
+}
+
+// Skip control inside the parent form only, so it cannot be the student or review Skip button.
+function bindParentSkip() {
+  const form = parentDetailsForm();
+  if (!form || form.dataset.parentSkipBound === '1') return;
+  const skip = findSkipControl(form);
+  const studentForm = document.getElementById('wf-form-Complete-Stud-Details');
+  const reviewForm = document.getElementById('wf-form-Review-Stud-Details');
+  if (!skip || studentForm?.contains(skip) || reviewForm?.contains(skip)) return;
+  form.dataset.parentSkipBound = '1';
+  skip.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    hideParentSectionAndMaybeClose();
+  });
+}
+
+// Parent Save posts parent fields alone. Student Save still posts them too while this section is open.
+function attachParentDetailsFormHandler() {
+  const form = parentDetailsForm();
+  if (!form || form.dataset.parentHandler === '1') return;
+  form.dataset.parentHandler = '1';
+  form.noValidate = true;
+
+  const saveButton = parentSaveButton(form);
+  const run = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
+    submitParentDetailsOnly(saveButton);
+  };
+  form.addEventListener('submit', run);
+  if (saveButton && (saveButton.tagName === 'A' || saveButton.type === 'button')) {
+    saveButton.addEventListener('click', run);
+  }
+}
+
+// Parent-only submit. Does not close the modal when a student section is still open.
+async function submitParentDetailsOnly(saveButton) {
+  const parentCheck = validateVisibleParentDetails();
+  if (parentCheck.error || !parentCheck.include) return;
+  if (saveButton?.getAttribute('aria-busy') === 'true') return;
+
+  setParentSaveLoading(saveButton, true);
+  try {
+    const resp = await bdcFetch(`${window.BDC_API.member}createAccount`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        memberId: window.globalMemberId,
+        students: [],
+        parent: parentCheck.parent,
+      }),
+    });
+    const result = await resp.json();
+    if (!resp.ok) throw result;
+    localStorage.setItem('studDetailsModalShownAt', Date.now());
+    hideParentSectionAndMaybeClose();
+  } catch (err) {
+    console.error(err);
+    alert((err && err.message) || 'Failed to save parent details. Please try again.');
+    setParentSaveLoading(saveButton, false);
+  }
+}
+
+
+// Opens the details modal. Student missing/review behavior is unchanged; parent is an extra section.
 //Function 2
 async function checkStudentDetailsAndShowModal() {
+  // Skip deny/login pages and peeks that have not set a member id yet
+  var path = (window.location.pathname || "").toLowerCase();
+  if (path.indexOf("login-admit-account") !== -1 || path.indexOf("/log-in") !== -1) {
+    return;
+  }
+  var memberId = portalGlobalMemberId();
+  var apiBase = window.BDC_API && window.BDC_API.member;
+  if (!memberId || !apiBase) return;
 
   //  already shown within 24 hours
   if (!canShowStudentModal()) return;
-const apiURL = `${window.BDC_API.member}getMissingStudentDetails/${globalMemberId}`;
-/* const apiURL = `https://mxqvqi3685.execute-api.us-east-1.amazonaws.com/prod/camp/getStudentDetails/${globalMemberId}`;*/
+  const apiURL = `${apiBase}getMissingStudentDetails/${memberId}`;
+  /* const apiURL = `https://mxqvqi3685.execute-api.us-east-1.amazonaws.com/prod/camp/getStudentDetails/${memberId}`;*/
+  try {
   const res = await bdcFetch(apiURL);
+  if (!res || !res.ok) return;
   const data = await res.json();
 
-  // API returns both buckets in one response:
-  // { missingStudentDetails, reviewAndUpdateStudentDetails, showMissingPopup, showReviewPopup }
+  // API returns student buckets plus the logged-in parent's blank fields:
+  // { missingStudentDetails, reviewAndUpdateStudentDetails, showMissingPopup, showReviewPopup,
+  //   showParentPopup, missingParentDetails }
   const missingStudents = Array.isArray(data?.missingStudentDetails)
     ? data.missingStudentDetails
     : [];
@@ -3047,10 +3457,16 @@ const apiURL = `${window.BDC_API.member}getMissingStudentDetails/${globalMemberI
 
   const showMissing = !!data?.showMissingPopup && missingStudents.length > 0;
   const showReview = !!data?.showReviewPopup && reviewStudents.length > 0;
+  const parentDetails = data?.missingParentDetails && typeof data.missingParentDetails === 'object'
+    ? data.missingParentDetails
+    : null;
+  const showParent = !!data?.showParentPopup && !!parentDetails
+    && Array.isArray(parentDetails.missingFields)
+    && parentDetails.missingFields.length > 0;
     // const showReview = reviewStudents.length > 0;
 
 
-  if (!showMissing && !showReview) return;
+  if (!showMissing && !showReview && !showParent) return;
 
   setupCompleteStudDetailsModal();
   //console.log("Called");
@@ -3061,6 +3477,7 @@ const apiURL = `${window.BDC_API.member}getMissingStudentDetails/${globalMemberI
   const missingWrapper = document.getElementById('missing-stud-details-inner-wrapper');
   const reviewWrapper = document.getElementById('review-stud-details-inner-wrapper');
 
+  // Student sections: same show/hide as before. A missing wrapper is left untouched.
   if (showMissing) {
     if (missingWrapper) missingWrapper.style.removeProperty('display');
     renderStudentDetailsCards(missingStudents, 'wf-form-Complete-Stud-Details');
@@ -3082,6 +3499,18 @@ const apiURL = `${window.BDC_API.member}getMissingStudentDetails/${globalMemberI
     });
   } else if (reviewWrapper) {
     reviewWrapper.style.setProperty('display', 'none');
+  }
+
+  // Parent block is separate. Hidden when missingParentDetails is null so the student forms keep working alone.
+  const parentWrapper = document.getElementById('missing-parent-details-inner-wrapper');
+  if (showParent) {
+    renderParentDetailsSection(parentDetails);
+  } else if (parentWrapper) {
+    parentWrapper.style.setProperty('display', 'none');
+  }
+  syncParentSaveVisibility();
+  } catch (e) {
+    console.warn("checkStudentDetailsAndShowModal skipped", e);
   }
 }
 
@@ -3404,6 +3833,10 @@ function attachStudDetailsFormHandler(formId, options = {}) {
       });
     });
 
+    // Parent fields are outside this form. Included only while that section is open and valid.
+    const parentCheck = validateVisibleParentDetails();
+    if (parentCheck.error) hasError = true;
+
     // THIS IS MUST
     if (hasError) {
     form.querySelector('.w-form-done')?.style.setProperty('display', 'none');
@@ -3452,7 +3885,11 @@ function attachStudDetailsFormHandler(formId, options = {}) {
    setLoading(true);
 
     try {
-      const payload = { memberId: globalMemberId, students };
+      const payload = { memberId: portalGlobalMemberId(), students };
+
+      if (parentCheck.include) {
+        payload.parent = parentCheck.parent;
+      }
 
       if (typeof buildExtraPayload === 'function') {
         Object.assign(payload, buildExtraPayload(form, students) || {});
@@ -3479,7 +3916,7 @@ function attachStudDetailsFormHandler(formId, options = {}) {
 
     } catch (err) {
       console.error(err);
-      alert('Failed to save student details. Please try again.');
+      alert((err && err.message) || 'Failed to save student details. Please try again.');
     } finally {
       setLoading(false);
       submits.forEach(s => s.disabled = false);
@@ -3493,8 +3930,13 @@ function setupCompleteStudDetailsModal() {
   const modal = document.getElementById('complete-stud-details-modal');
   const modalBg = document.querySelector('.complete-stud-details-modal-bg');
   const closeBtn = document.querySelector('.complete-stud-details-close-link');
-  const skipBtn = document.getElementById('skip-now');
-  const reviewSkipBtn = document.getElementById('review-skip-now');
+  // #skip-now inside the student form first. Fall back to the original id only when it is not the parent Skip.
+  const skipBtn = findSkipControl(document.getElementById('wf-form-Complete-Stud-Details'))
+    || findSkipControl(document.getElementById('missing-stud-details-inner-wrapper'))
+    || skipControlOutsideParent(document.getElementById('skip-now'));
+  const reviewSkipBtn = document.getElementById('review-skip-now')
+    || findSkipControl(document.getElementById('wf-form-Review-Stud-Details'))
+    || findSkipControl(document.getElementById('review-stud-details-inner-wrapper'));
 
   function showModal() {
     modal?.classList.add('show');
@@ -3521,7 +3963,7 @@ function setupCompleteStudDetailsModal() {
   });
 
   // Skip on the "Missing Student Details" section only hides that section.
-  // The whole modal only closes if the review section isn't pending too.
+  // The modal stays open while review or parent details are still on screen.
   skipBtn?.addEventListener('click', (e) => {
     e.preventDefault();
 
@@ -3529,14 +3971,14 @@ function setupCompleteStudDetailsModal() {
     const reviewWrapper = document.getElementById('review-stud-details-inner-wrapper');
 
     if (missingWrapper) missingWrapper.style.setProperty('display', 'none');
+    syncParentSaveVisibility();
 
-    if (isSectionPending(reviewWrapper)) return;
+    if (isSectionPending(reviewWrapper) || isDetailsSectionPending(document.getElementById('missing-parent-details-inner-wrapper'))) return;
     closeModal();
   });
 
-  // Skip on the "Review & Update Student Details" section only hides that
-  // section. The whole modal only closes if the missing section isn't
-  // pending too.
+  // Skip on the "Review & Update" section only hides that section.
+  // The modal stays open while missing-student or parent details are still on screen.
   reviewSkipBtn?.addEventListener('click', (e) => {
     e.preventDefault();
 
@@ -3544,8 +3986,9 @@ function setupCompleteStudDetailsModal() {
     const reviewWrapper = document.getElementById('review-stud-details-inner-wrapper');
 
     if (reviewWrapper) reviewWrapper.style.setProperty('display', 'none');
+    syncParentSaveVisibility();
 
-    if (isSectionPending(missingWrapper)) return;
+    if (isSectionPending(missingWrapper) || isDetailsSectionPending(document.getElementById('missing-parent-details-inner-wrapper'))) return;
     closeModal();
   });
 
