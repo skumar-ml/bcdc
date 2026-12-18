@@ -1069,6 +1069,15 @@ class Portal {
 .recomm-level-menu-item:hover {
     background: #D5C3C5;
 }
+/* Covers the offset under Register Now so the pointer can reach a level. */
+.recomm-level-menu::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    width: 100%;
+    bottom: 100%;
+    height: 130px;
+}
 `;
         document.head.appendChild(style);
     }
@@ -1078,6 +1087,12 @@ class Portal {
     applyRecommendedEnrollControl(button, options, fallbackUrl) {
         if (!button) return;
         const wrap = button.parentElement;
+        if (button._recommHover) {
+            button.removeEventListener('mouseenter', button._recommHover.open);
+            button.removeEventListener('mouseleave', button._recommHover.leave);
+            if (button._recommHover.timer) clearTimeout(button._recommHover.timer);
+            button._recommHover = null;
+        }
         if (wrap) {
             wrap.querySelectorAll('[data-recomm-level-menu]').forEach((el) => el.remove());
             if (wrap._recommMenuCloser) {
@@ -1093,14 +1108,29 @@ class Portal {
         }
         button.href = '#';
         button.removeAttribute('target');
-        button.onclick = (event) => {
-            event.preventDefault();
-            event.stopPropagation();
-            const existing = wrap && wrap.querySelector('[data-recomm-level-menu]');
-            if (existing) {
-                existing.remove();
-                return;
+
+        const hover = { timer: null, open: null, leave: null };
+        const cancelClose = () => {
+            if (hover.timer) {
+                clearTimeout(hover.timer);
+                hover.timer = null;
             }
+        };
+        const closeMenu = () => {
+            cancelClose();
+            if (!wrap) return;
+            wrap.querySelectorAll('[data-recomm-level-menu]').forEach((el) => el.remove());
+            if (wrap._recommMenuCloser) {
+                document.removeEventListener('click', wrap._recommMenuCloser);
+                wrap._recommMenuCloser = null;
+            }
+        };
+        const scheduleClose = () => {
+            cancelClose();
+            hover.timer = setTimeout(closeMenu, 400);
+        };
+        const openMenu = () => {
+            if (!wrap || wrap.querySelector('[data-recomm-level-menu]')) return;
             this.ensureRecommendedLevelMenuStyles();
             const menu = document.createElement('div');
             menu.setAttribute('data-recomm-level-menu', '1');
@@ -1113,19 +1143,34 @@ class Portal {
                 link.textContent = option.name;
                 menu.appendChild(link);
             });
-            if (wrap) {
-                wrap.classList.add('recomm-level-menu-wrap');
-                wrap.appendChild(menu);
-                wrap._recommMenuCloser = (closeEvent) => {
-                    if (!wrap.contains(closeEvent.target)) {
-                        menu.remove();
-                        document.removeEventListener('click', wrap._recommMenuCloser);
-                        wrap._recommMenuCloser = null;
-                    }
-                };
-                setTimeout(() => document.addEventListener('click', wrap._recommMenuCloser), 0);
-            }
+            menu.addEventListener('mouseenter', cancelClose);
+            menu.addEventListener('mouseleave', scheduleClose);
+            wrap.classList.add('recomm-level-menu-wrap');
+            wrap.appendChild(menu);
+            wrap._recommMenuCloser = (closeEvent) => {
+                if (!wrap.contains(closeEvent.target)) closeMenu();
+            };
+            setTimeout(() => document.addEventListener('click', wrap._recommMenuCloser), 0);
         };
+
+        button.onclick = (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            if (wrap && wrap.querySelector('[data-recomm-level-menu]')) {
+                closeMenu();
+                return;
+            }
+            openMenu();
+        };
+        // Hover opens the same list. A short delay lets the pointer cross onto an option.
+        hover.open = () => {
+            cancelClose();
+            openMenu();
+        };
+        hover.leave = scheduleClose;
+        button._recommHover = hover;
+        button.addEventListener('mouseenter', hover.open);
+        button.addEventListener('mouseleave', hover.leave);
     }
 
     /**
