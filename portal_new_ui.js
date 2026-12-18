@@ -3344,7 +3344,7 @@ function syncParentSaveVisibility() {
 // Search only inside one section so the parent Skip button cannot take the student Skip handler.
 function findSkipControl(root) {
   if (!root) return null;
-  const byId = root.querySelector('#parent-skip-now, #review-skip-now, #skip-now');
+  const byId = root.querySelector('#parent-card-skip-now, #parent-skip-now, #review-skip-now, #skip-now');
   if (byId) return byId;
   return Array.from(root.querySelectorAll('a, button, input')).find((el) =>
     /skip/i.test((el.value || el.textContent || '').trim())
@@ -3547,27 +3547,32 @@ function validateVisibleParentDetails() {
   return { include: true, parents: parents, error: error };
 }
 
+// The Webflow card repeats this label. Only the first parent card should keep it.
+function removeParentInfoHeading(card) {
+  if (!card) return;
+  Array.from(card.querySelectorAll('label')).forEach((label) => {
+    if ((label.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase() !== 'update parent info') return;
+    const holder = label.parentElement;
+    const holderText = holder && holder !== card
+      ? (holder.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase()
+      : '';
+    if (holder && holder !== card && holderText === 'update parent info' && !holder.querySelector('input, select, textarea')) {
+      holder.remove();
+    } else {
+      label.remove();
+    }
+  });
+}
+
 // Fill one cloned card. Duplicate Webflow ids would point every label at the first parent.
-function fillParentCard(card, parentDetails, showName) {
+function fillParentCard(card, parentDetails) {
   const missingKeys = Array.isArray(parentDetails.missingFields) ? parentDetails.missingFields : [];
   card.dataset.parentCard = '1';
   card.dataset.missingParentFields = JSON.stringify(missingKeys);
   if (parentDetails.parentId) card.dataset.parentId = String(parentDetails.parentId);
   else delete card.dataset.parentId;
 
-  let title = card.querySelector('.parent-details-name');
-  if (showName) {
-    if (!title) {
-      title = document.createElement('div');
-      title.className = 'parent-details-name';
-      title.style.fontWeight = '600';
-      title.style.marginBottom = '8px';
-      card.insertBefore(title, card.firstChild);
-    }
-    title.textContent = parentFieldText(parentDetails.name) || 'Parent';
-  } else if (title) {
-    title.remove();
-  }
+  card.querySelectorAll('.parent-details-name').forEach((title) => title.remove());
 
   PARENT_FORM_FIELDS.forEach((field) => {
     const input = parentFieldInput(card, field.attr);
@@ -3636,12 +3641,25 @@ function renderParentDetailsSection(parentDetails) {
   template.style.display = 'none';
   wrapper.style.removeProperty('display');
 
-  parents.forEach((row) => {
+  // Webflow leaves one gray line in the static form. Reuse it between cards,
+  // and do not leave it above the first parent.
+  const separatorTemplate = form.querySelector('.student-details-gray-line')
+    || Object.assign(document.createElement('div'), { className: 'student-details-gray-line' });
+  form.querySelectorAll('.student-details-gray-line').forEach((line) => line.remove());
+
+  parents.forEach((row, index) => {
     const clone = template.cloneNode(true);
     // cloneNode copies the template's display:none.
     clone.style.display = clone.classList.contains('complete-stud-details-form') ? 'grid' : '';
-    fillParentCard(clone, row, parents.length > 1);
+    fillParentCard(clone, row);
+    if (index > 0) removeParentInfoHeading(clone);
     form.insertBefore(clone, buttonDiv);
+
+    if (index < parents.length - 1) {
+      const separator = separatorTemplate.cloneNode(true);
+      separator.style.display = '';
+      form.insertBefore(separator, buttonDiv);
+    }
   });
 
   form.querySelector('.w-form-done')?.style.setProperty('display', 'none');
@@ -3655,7 +3673,7 @@ function renderParentDetailsSection(parentDetails) {
 function bindParentSkip() {
   const form = parentDetailsForm();
   if (!form || form.dataset.parentSkipBound === '1') return;
-  const skip = findSkipControl(form);
+  const skip = form.querySelector('#parent-card-skip-now') || findSkipControl(form);
   const studentForm = document.getElementById('wf-form-Complete-Stud-Details');
   const reviewForm = document.getElementById('wf-form-Review-Stud-Details');
   if (!skip || studentForm?.contains(skip) || reviewForm?.contains(skip)) return;
