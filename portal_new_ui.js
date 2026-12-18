@@ -1036,11 +1036,63 @@ class Portal {
         this.applyRecommendedEnrollControl(enrollButtons2, hasRecommendedCondition ? options : [], fallbackUrl);
     }
     /**
+     * Styles for the Register Now level menu. Injected once so hover can live in CSS.
+     */
+    ensureRecommendedLevelMenuStyles() {
+        if (document.getElementById('recomm-level-menu-styles')) return;
+        const style = document.createElement('style');
+        style.id = 'recomm-level-menu-styles';
+        style.textContent = `
+.recomm-level-menu-wrap {
+    position: relative;
+}
+.recomm-level-menu {
+    position: absolute;
+    z-index: 20;
+    min-width: 168px;
+    margin-top: 130px;
+    padding: 6px;
+    overflow: auto;
+    background: #fff;
+    border: 1px solid #e4d4d7;
+    border-radius: 12px;
+    box-shadow: 0 8px 20px rgba(80, 20, 30, 0.12);
+}
+.recomm-level-menu-item {
+    display: block;
+    padding: 8px 14px;
+    border-radius: 8px;
+    color: #6b2430;
+    text-decoration: none;
+    font-weight: 600;
+}
+.recomm-level-menu-item:hover {
+    background: #D5C3C5;
+}
+/* Covers the offset under Register Now so the pointer can reach a level. */
+.recomm-level-menu::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    width: 100%;
+    bottom: 100%;
+    height: 130px;
+}
+`;
+        document.head.appendChild(style);
+    }
+    /**
      * Point Register Now / Enroll Now at one program, or a dropdown when several remain.
      */
     applyRecommendedEnrollControl(button, options, fallbackUrl) {
         if (!button) return;
         const wrap = button.parentElement;
+        if (button._recommHover) {
+            button.removeEventListener('mouseenter', button._recommHover.open);
+            button.removeEventListener('mouseleave', button._recommHover.leave);
+            if (button._recommHover.timer) clearTimeout(button._recommHover.timer);
+            button._recommHover = null;
+        }
         if (wrap) {
             wrap.querySelectorAll('[data-recomm-level-menu]').forEach((el) => el.remove());
             if (wrap._recommMenuCloser) {
@@ -1056,39 +1108,69 @@ class Portal {
         }
         button.href = '#';
         button.removeAttribute('target');
-        button.onclick = (event) => {
-            event.preventDefault();
-            event.stopPropagation();
-            const existing = wrap && wrap.querySelector('[data-recomm-level-menu]');
-            if (existing) {
-                existing.remove();
-                return;
+
+        const hover = { timer: null, open: null, leave: null };
+        const cancelClose = () => {
+            if (hover.timer) {
+                clearTimeout(hover.timer);
+                hover.timer = null;
             }
+        };
+        const closeMenu = () => {
+            cancelClose();
+            if (!wrap) return;
+            wrap.querySelectorAll('[data-recomm-level-menu]').forEach((el) => el.remove());
+            if (wrap._recommMenuCloser) {
+                document.removeEventListener('click', wrap._recommMenuCloser);
+                wrap._recommMenuCloser = null;
+            }
+        };
+        const scheduleClose = () => {
+            cancelClose();
+            hover.timer = setTimeout(closeMenu, 400);
+        };
+        const openMenu = () => {
+            if (!wrap || wrap.querySelector('[data-recomm-level-menu]')) return;
+            this.ensureRecommendedLevelMenuStyles();
             const menu = document.createElement('div');
             menu.setAttribute('data-recomm-level-menu', '1');
-            // Dropdown sits under Register Now so the parent can pick one remaining level.
-            menu.style.cssText = 'position:absolute;z-index:20;min-width:168px;margin-top:6px;padding:6px 0;background:#fff;border:1px solid #e4d4d7;border-radius:12px;box-shadow:0 8px 20px rgba(80,20,30,0.12);';
+            menu.className = 'recomm-level-menu';
             options.forEach((option) => {
                 const link = document.createElement('a');
                 link.href = option.url;
                 link.target = '_blank';
+                link.className = 'recomm-level-menu-item';
                 link.textContent = option.name;
-                link.style.cssText = 'display:block;padding:8px 14px;color:#6b2430;text-decoration:none;font-weight:600;';
                 menu.appendChild(link);
             });
-            if (wrap) {
-                wrap.style.position = 'relative';
-                wrap.appendChild(menu);
-                wrap._recommMenuCloser = (closeEvent) => {
-                    if (!wrap.contains(closeEvent.target)) {
-                        menu.remove();
-                        document.removeEventListener('click', wrap._recommMenuCloser);
-                        wrap._recommMenuCloser = null;
-                    }
-                };
-                setTimeout(() => document.addEventListener('click', wrap._recommMenuCloser), 0);
-            }
+            menu.addEventListener('mouseenter', cancelClose);
+            menu.addEventListener('mouseleave', scheduleClose);
+            wrap.classList.add('recomm-level-menu-wrap');
+            wrap.appendChild(menu);
+            wrap._recommMenuCloser = (closeEvent) => {
+                if (!wrap.contains(closeEvent.target)) closeMenu();
+            };
+            setTimeout(() => document.addEventListener('click', wrap._recommMenuCloser), 0);
         };
+
+        button.onclick = (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            if (wrap && wrap.querySelector('[data-recomm-level-menu]')) {
+                closeMenu();
+                return;
+            }
+            openMenu();
+        };
+        // Hover opens the same list. A short delay lets the pointer cross onto an option.
+        hover.open = () => {
+            cancelClose();
+            openMenu();
+        };
+        hover.leave = scheduleClose;
+        button._recommHover = hover;
+        button.addEventListener('mouseenter', hover.open);
+        button.addEventListener('mouseleave', hover.leave);
     }
 
     /**
