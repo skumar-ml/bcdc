@@ -1036,6 +1036,43 @@ class Portal {
         this.applyRecommendedEnrollControl(enrollButtons2, hasRecommendedCondition ? options : [], fallbackUrl);
     }
     /**
+     * Styles for the Register Now level menu. Injected once so hover can live in CSS.
+     */
+    ensureRecommendedLevelMenuStyles() {
+        if (document.getElementById('recomm-level-menu-styles')) return;
+        const style = document.createElement('style');
+        style.id = 'recomm-level-menu-styles';
+        style.textContent = `
+.recomm-level-menu-wrap {
+    position: relative;
+}
+.recomm-level-menu {
+    position: absolute;
+    z-index: 20;
+    min-width: 168px;
+    margin-top: 130px;
+    padding: 6px;
+    overflow: auto;
+    background: #fff;
+    border: 1px solid #e4d4d7;
+    border-radius: 12px;
+    box-shadow: 0 8px 20px rgba(80, 20, 30, 0.12);
+}
+.recomm-level-menu-item {
+    display: block;
+    padding: 8px 14px;
+    border-radius: 8px;
+    color: #6b2430;
+    text-decoration: none;
+    font-weight: 600;
+}
+.recomm-level-menu-item:hover {
+    background: #D5C3C5;
+}
+`;
+        document.head.appendChild(style);
+    }
+    /**
      * Point Register Now / Enroll Now at one program, or a dropdown when several remain.
      */
     applyRecommendedEnrollControl(button, options, fallbackUrl) {
@@ -1064,20 +1101,20 @@ class Portal {
                 existing.remove();
                 return;
             }
+            this.ensureRecommendedLevelMenuStyles();
             const menu = document.createElement('div');
             menu.setAttribute('data-recomm-level-menu', '1');
-            // Dropdown sits under Register Now so the parent can pick one remaining level.
-            menu.style.cssText = 'position:absolute;z-index:20;min-width:168px;margin-top:6px;padding:6px 0;background:#fff;border:1px solid #e4d4d7;border-radius:12px;box-shadow:0 8px 20px rgba(80,20,30,0.12);';
+            menu.className = 'recomm-level-menu';
             options.forEach((option) => {
                 const link = document.createElement('a');
                 link.href = option.url;
                 link.target = '_blank';
+                link.className = 'recomm-level-menu-item';
                 link.textContent = option.name;
-                link.style.cssText = 'display:block;padding:8px 14px;color:#6b2430;text-decoration:none;font-weight:600;';
                 menu.appendChild(link);
             });
             if (wrap) {
-                wrap.style.position = 'relative';
+                wrap.classList.add('recomm-level-menu-wrap');
                 wrap.appendChild(menu);
                 wrap._recommMenuCloser = (closeEvent) => {
                     if (!wrap.contains(closeEvent.target)) {
