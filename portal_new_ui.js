@@ -3289,13 +3289,6 @@ function parentFieldInput(root, attr) {
   return el.querySelector('input, textarea, select');
 }
 
-// Prefer the parent card, then the rest of the parent form. Never reads student inputs.
-function parentInput(attr) {
-  const block = parentDetailsBlock();
-  const form = parentDetailsForm();
-  return parentFieldInput(block, attr) || (form !== block ? parentFieldInput(form, attr) : null);
-}
-
 function clearParentFieldError(input) {
   if (!input) return;
   input.classList.remove('field-invalid');
@@ -3351,7 +3344,7 @@ function syncParentSaveVisibility() {
 // Search only inside one section so the parent Skip button cannot take the student Skip handler.
 function findSkipControl(root) {
   if (!root) return null;
-  const byId = root.querySelector('#parent-skip-now, #review-skip-now, #skip-now');
+  const byId = root.querySelector('#parent-card-skip-now, #parent-skip-now, #review-skip-now, #skip-now');
   if (byId) return byId;
   return Array.from(root.querySelectorAll('a, button, input')).find((el) =>
     /skip/i.test((el.value || el.textContent || '').trim())
@@ -3406,6 +3399,65 @@ function bindParentPhoneMask(input) {
   });
 }
 
+// API list, or the older single object, keeping only parents who still have a blank field.
+function normalizeMissingParents(details) {
+  const rows = Array.isArray(details) ? details : (details && typeof details === 'object' ? [details] : []);
+  return rows.filter((row) => row && Array.isArray(row.missingFields) && row.missingFields.length > 0);
+}
+
+// Card inside the parent form. The form element itself is not a card we can clone.
+function parentCardTemplate(form) {
+  if (!form) return null;
+  const marked = Array.from(form.querySelectorAll('[data-parent-block="parent-form"]')).find((el) => el !== form);
+  if (marked) return marked;
+  return form.querySelector('.complete-stud-details-form');
+}
+
+// Fields sit on the form when Webflow did not wrap them. Group them once so each parent can be a copy.
+function ensureParentCardTemplate(form) {
+  const existing = parentCardTemplate(form);
+  if (existing) return existing;
+  const buttonDiv = form.querySelector('.button-div');
+  const fieldRoots = [];
+  form.querySelectorAll('[data-parent]').forEach((el) => {
+    let node = el.matches('input, textarea, select') && el.parentElement && el.parentElement !== form
+      ? el.parentElement
+      : el;
+    while (
+      node.parentElement
+      && node.parentElement !== form
+      && node.parentElement !== buttonDiv
+      && node.parentElement.querySelectorAll('[data-parent]').length === 1
+    ) {
+      node = node.parentElement;
+    }
+    if (node && node !== form && fieldRoots.indexOf(node) === -1) fieldRoots.push(node);
+  });
+  if (!fieldRoots.length) return null;
+  const template = document.createElement('div');
+  template.setAttribute('data-parent-block', 'parent-form');
+  template.className = 'complete-stud-details-form';
+  fieldRoots.forEach((node) => template.appendChild(node));
+  if (buttonDiv) form.insertBefore(template, buttonDiv);
+  else form.appendChild(template);
+  return template;
+}
+
+function isParentCardVisible(card) {
+  if (!card || card.style.display === 'none') return false;
+  return !!(card.offsetWidth || card.offsetHeight || card.getClientRects().length);
+}
+
+// Cloned cards only. The hidden template is not submitted.
+function visibleParentCards() {
+  const form = parentDetailsForm();
+  if (!form) return [];
+  const cards = Array.from(form.querySelectorAll('[data-parent-card="1"]')).filter(isParentCardVisible);
+  if (cards.length) return cards;
+  const block = parentDetailsBlock();
+  return block && isParentCardVisible(block) ? [block] : [];
+}
+
 // Keys from missingParentDetails.missingFields, stored on the card when it is filled.
 function missingParentKeys(block) {
   try {
@@ -3416,20 +3468,15 @@ function missingParentKeys(block) {
   }
 }
 
-// Only missingFields are validated and sent back on createAccount.
-function validateVisibleParentDetails() {
-  const section = document.getElementById('missing-parent-details-inner-wrapper');
-  const block = parentDetailsBlock();
-  if (!section || !block || section.style.display === 'none') {
-    return { include: false, parent: null, error: false };
-  }
-
-  const missingKeys = missingParentKeys(block);
+// One card → one parents[] item. parentId tells createAccount which household row to update.
+function readParentCard(card) {
+  const missingKeys = missingParentKeys(card);
   const parent = {};
+  if (card.dataset.parentId) parent.parentId = card.dataset.parentId;
   let error = false;
 
   PARENT_FORM_FIELDS.forEach((field) => {
-    const input = parentInput(field.attr);
+    const input = parentFieldInput(card, field.attr);
     if (!input || missingKeys.indexOf(field.key) === -1) return;
     if (input.dataset.parentLocked === '1') return;
     clearParentFieldError(input);
@@ -3470,44 +3517,75 @@ function validateVisibleParentDetails() {
     }
   });
 
-  if (error) section.scrollIntoView({ block: 'center' });
-  // Nothing to send (section hidden, or this page has no parent inputs). Leave the student payload unchanged.
-  if (!error && !Object.keys(parent).length) {
-    return { include: false, parent: null, error: false };
-  }
-  return { include: true, parent: parent, error: error };
+  const hasValues = Object.keys(parent).some((key) => key !== 'parentId');
+  return { parent: parent, error: error, hasValues: hasValues };
 }
 
-// Fills the existing Webflow parent card. Does not create inputs.
-function renderParentDetailsSection(parentDetails) {
-  if (!parentDetails) return;
-  const wrapper = document.getElementById('missing-parent-details-inner-wrapper');
-  const form = parentDetailsForm();
-  const block = parentDetailsBlock();
-  if (!wrapper || !form || !block) {
-    // Old pages have no parent form. Hide the wrapper if it exists so student Save does not wait on it.
-    console.warn('Parent details block was not found in the page.', {
-      wrapper: !!wrapper,
-      form: !!form,
-      block: !!block,
-    });
-    if (wrapper) wrapper.style.setProperty('display', 'none');
-    return;
+// Only missingFields are validated and sent back on createAccount.
+function validateVisibleParentDetails() {
+  const section = document.getElementById('missing-parent-details-inner-wrapper');
+  if (!section || section.style.display === 'none') {
+    return { include: false, parents: [], error: false };
   }
 
+  const cards = visibleParentCards();
+  if (!cards.length) return { include: false, parents: [], error: false };
+
+  const parents = [];
+  let error = false;
+  cards.forEach((card) => {
+    const result = readParentCard(card);
+    if (result.error) error = true;
+    else if (result.hasValues) parents.push(result.parent);
+  });
+
+  if (error) section.scrollIntoView({ block: 'center' });
+  // Nothing to send (section hidden, or this page has no parent inputs). Leave the student payload unchanged.
+  if (!error && !parents.length) {
+    return { include: false, parents: [], error: false };
+  }
+  return { include: true, parents: parents, error: error };
+}
+
+// The Webflow card repeats this label. Only the first parent card should keep it.
+function removeParentInfoHeading(card) {
+  if (!card) return;
+  Array.from(card.querySelectorAll('label')).forEach((label) => {
+    if ((label.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase() !== 'update parent info') return;
+    const holder = label.parentElement;
+    const holderText = holder && holder !== card
+      ? (holder.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase()
+      : '';
+    if (holder && holder !== card && holderText === 'update parent info' && !holder.querySelector('input, select, textarea')) {
+      holder.remove();
+    } else {
+      label.remove();
+    }
+  });
+}
+
+// Fill one cloned card. Duplicate Webflow ids would point every label at the first parent.
+function fillParentCard(card, parentDetails) {
   const missingKeys = Array.isArray(parentDetails.missingFields) ? parentDetails.missingFields : [];
-  if (!missingKeys.length) return;
+  card.dataset.parentCard = '1';
+  card.dataset.missingParentFields = JSON.stringify(missingKeys);
+  if (parentDetails.parentId) card.dataset.parentId = String(parentDetails.parentId);
+  else delete card.dataset.parentId;
 
-  wrapper.style.removeProperty('display');
-  if (block.classList.contains('complete-stud-details-form')) block.style.display = 'grid';
-  else block.style.removeProperty('display');
-
-  block.dataset.missingParentFields = JSON.stringify(missingKeys);
-  if (parentDetails.parentId) block.dataset.parentId = String(parentDetails.parentId);
+  card.querySelectorAll('.parent-details-name').forEach((title) => title.remove());
 
   PARENT_FORM_FIELDS.forEach((field) => {
-    const input = parentInput(field.attr);
+    const input = parentFieldInput(card, field.attr);
     if (!input) return;
+    if (input.id) {
+      const nextId = input.id + '-' + (card.dataset.parentId || 'parent');
+      const label = card.querySelector('label[for="' + input.id + '"]');
+      input.id = nextId;
+      if (label) label.setAttribute('for', nextId);
+    }
+    // A clone copies the template's bind flags, so this copy needs its own listeners.
+    delete input.dataset.phoneMask;
+    delete input.dataset.parentBound;
     const value = parentFieldText(parentDetails[field.key]);
     const display = field.key === 'phone' && value ? (formatParentPhone(value) || value) : value;
     input.value = display;
@@ -3530,6 +3608,59 @@ function renderParentDetailsSection(parentDetails) {
     }
     if (field.key === 'phone') bindParentPhoneMask(input);
   });
+}
+
+// One card per household parent who still has a blank field. The Webflow card stays as the hidden template.
+function renderParentDetailsSection(parentDetails) {
+  const parents = normalizeMissingParents(parentDetails);
+  if (!parents.length) return;
+  const wrapper = document.getElementById('missing-parent-details-inner-wrapper');
+  const form = parentDetailsForm();
+  if (!wrapper || !form) {
+    // Old pages have no parent form. Hide the wrapper if it exists so student Save does not wait on it.
+    console.warn('Parent details block was not found in the page.', {
+      wrapper: !!wrapper,
+      form: !!form,
+    });
+    if (wrapper) wrapper.style.setProperty('display', 'none');
+    return;
+  }
+
+  const template = ensureParentCardTemplate(form);
+  const buttonDiv = form.querySelector('.button-div');
+  if (!template || !buttonDiv) {
+    console.warn('Parent details block was not found in the page.', { template: !!template, buttonDiv: !!buttonDiv });
+    wrapper.style.setProperty('display', 'none');
+    return;
+  }
+
+  form.querySelectorAll('[data-parent-card="1"]').forEach((card) => {
+    if (card !== template) card.remove();
+  });
+  delete template.dataset.parentCard;
+  template.style.display = 'none';
+  wrapper.style.removeProperty('display');
+
+  // Webflow leaves one gray line in the static form. Reuse it between cards,
+  // and do not leave it above the first parent.
+  const separatorTemplate = form.querySelector('.student-details-gray-line')
+    || Object.assign(document.createElement('div'), { className: 'student-details-gray-line' });
+  form.querySelectorAll('.student-details-gray-line').forEach((line) => line.remove());
+
+  parents.forEach((row, index) => {
+    const clone = template.cloneNode(true);
+    // cloneNode copies the template's display:none.
+    clone.style.display = clone.classList.contains('complete-stud-details-form') ? 'grid' : '';
+    fillParentCard(clone, row);
+    if (index > 0) removeParentInfoHeading(clone);
+    form.insertBefore(clone, buttonDiv);
+
+    if (index < parents.length - 1) {
+      const separator = separatorTemplate.cloneNode(true);
+      separator.style.display = '';
+      form.insertBefore(separator, buttonDiv);
+    }
+  });
 
   form.querySelector('.w-form-done')?.style.setProperty('display', 'none');
   form.querySelector('.w-form-fail')?.style.setProperty('display', 'none');
@@ -3542,7 +3673,7 @@ function renderParentDetailsSection(parentDetails) {
 function bindParentSkip() {
   const form = parentDetailsForm();
   if (!form || form.dataset.parentSkipBound === '1') return;
-  const skip = findSkipControl(form);
+  const skip = form.querySelector('#parent-card-skip-now') || findSkipControl(form);
   const studentForm = document.getElementById('wf-form-Complete-Stud-Details');
   const reviewForm = document.getElementById('wf-form-Review-Stud-Details');
   if (!skip || studentForm?.contains(skip) || reviewForm?.contains(skip)) return;
@@ -3588,7 +3719,7 @@ async function submitParentDetailsOnly(saveButton) {
       body: JSON.stringify({
         memberId: window.globalMemberId,
         students: [],
-        parent: parentCheck.parent,
+        parents: parentCheck.parents,
       }),
     });
     const result = await resp.json();
@@ -3624,9 +3755,8 @@ async function checkStudentDetailsAndShowModal() {
   if (!res || !res.ok) return;
   const data = await res.json();
 
-  // API returns student buckets plus the logged-in parent's blank fields:
-  // { missingStudentDetails, reviewAndUpdateStudentDetails, showMissingPopup, showReviewPopup,
-  //   showParentPopup, missingParentDetails }
+  // API returns student buckets plus every household parent who still has a blank field.
+  // missingParentDetails is a list. A single object from the older response is still accepted.
   const missingStudents = Array.isArray(data?.missingStudentDetails)
     ? data.missingStudentDetails
     : [];
@@ -3636,12 +3766,8 @@ async function checkStudentDetailsAndShowModal() {
 
   const showMissing = !!data?.showMissingPopup && missingStudents.length > 0;
   const showReview = !!data?.showReviewPopup && reviewStudents.length > 0;
-  const parentDetails = data?.missingParentDetails && typeof data.missingParentDetails === 'object'
-    ? data.missingParentDetails
-    : null;
-  const showParent = !!data?.showParentPopup && !!parentDetails
-    && Array.isArray(parentDetails.missingFields)
-    && parentDetails.missingFields.length > 0;
+  const parentList = normalizeMissingParents(data?.missingParentDetails);
+  const showParent = !!data?.showParentPopup && parentList.length > 0;
     // const showReview = reviewStudents.length > 0;
 
 
@@ -3680,10 +3806,10 @@ async function checkStudentDetailsAndShowModal() {
     reviewWrapper.style.setProperty('display', 'none');
   }
 
-  // Parent block is separate. Hidden when missingParentDetails is null so the student forms keep working alone.
+  // Parent cards are separate. Hidden when no household parent is missing a field.
   const parentWrapper = document.getElementById('missing-parent-details-inner-wrapper');
   if (showParent) {
-    renderParentDetailsSection(parentDetails);
+    renderParentDetailsSection(parentList);
   } else if (parentWrapper) {
     parentWrapper.style.setProperty('display', 'none');
   }
@@ -4067,7 +4193,7 @@ function attachStudDetailsFormHandler(formId, options = {}) {
       const payload = { memberId: portalGlobalMemberId(), students };
 
       if (parentCheck.include) {
-        payload.parent = parentCheck.parent;
+        payload.parents = parentCheck.parents;
       }
 
       if (typeof buildExtraPayload === 'function') {
