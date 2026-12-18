@@ -378,9 +378,12 @@ class Portal {
         }
 
         const recommendedLevel = student.recommendedLevel;
+        // Display uses unpurchased options only; stored recommendedLevel stays unchanged.
+        const recommendedOptions = this.unpurchasedRecommendedLevels(recommendedLevel, studentData);
+        const displayRecommended = this.withRecommendedOptions(recommendedLevel, recommendedOptions);
 
         // Check if recommended level is empty
-        const isRecommendedEmpty = !recommendedLevel.level;
+        const isRecommendedEmpty = recommendedOptions.length === 0;
 
         // Check if student has bundle
         const hasBundle = this.checkHasBundle(studentData);
@@ -448,12 +451,17 @@ class Portal {
             }
         }
 
-        // Update the first next-recomm-prog-text (the line that shows session/year | level)
+        if (isRecommendedEmpty || !showRecommendedSection) {
+            if (recommendedSection) recommendedSection.style.display = 'none';
+            return;
+        }
+
+        // One recommended block. Remaining levels share the "A or B" line.
         const textEls = recommendedSection.querySelectorAll('[data-portal="next-recomm-prog-text"]');
         if (!textEls || textEls.length === 0) return;
 
         const sessionYear = [recommendedLevel.session, recommendedLevel.year].filter(Boolean).join(' ');
-        const levelLabel = recommendedLevel.level || '';
+        const levelLabel = this.recommendedLevelLabel(recommendedOptions);
 
         let displayText = '';
         if (sessionYear && levelLabel) displayText = `${sessionYear} | ${levelLabel}`;
@@ -469,17 +477,91 @@ class Portal {
         textEls[0].textContent = displayText;
 
         // Implement new button visibility logic
-        this.updateButtonVisibility(bundleContainer, recommendedLevel, timeBasedVisibility, studentData);
+        this.updateButtonVisibility(bundleContainer, displayRecommended, timeBasedVisibility, studentData);
 
         // Update modal content and add click event for Learn More button
-        this.updateModalContent(student, recommendedLevel, tabPane, studentData);
-        this.addLearnMoreClickEvent(bundleContainer, student, recommendedLevel, studentData);
+        this.updateModalContent(student, displayRecommended, tabPane, studentData);
+        this.addLearnMoreClickEvent(bundleContainer, student, displayRecommended, studentData);
 
-        // Start/Update countdown in the recommended section if deadline exists
-        const earlyBirdDeadline = student?.recommendedLevel?.earlyBirdDeadlineDate;
-        if (earlyBirdDeadline) {
-            this.startOfferCountdown(recommendedSection, earlyBirdDeadline);
+        const earlyBirdDeadline = recommendedLevel && recommendedLevel.earlyBirdDeadlineDate;
+        this.syncEarlyBirdOffer(recommendedSection, earlyBirdDeadline);
+        // Several remaining levels turn Register Now into a dropdown.
+        this.updateEnrollNowLinks(bundleContainer, displayRecommended, tabPane, studentData);
+    }
+    /**
+     * Button row sits beside the Webflow card, not inside it.
+     */
+    recommendedButtonRow(card) {
+        const section = card && card.querySelector ? card.querySelector('.next-recomm-prog-container') : null;
+        const host = section || card;
+        const next = host && host.nextElementSibling;
+        if (next && next.classList && next.classList.contains('next-recomm-buttons-left')) return next;
+        if (card && card.querySelector) return card.querySelector('.next-recomm-buttons-left');
+        return null;
+    }
+    /**
+     * Register Now button on the recommended block, including the sibling button row.
+     */
+    recommendedRegisterButton(card) {
+        if (!card) return null;
+        const row = this.recommendedButtonRow(card) || card;
+        return row.querySelector('#enroll-now-btn-2')
+            || row.querySelector('a.main-button:not([data-portal="next-recomm-learn-more"])');
+    }
+
+    /**
+     * Enroll sentence on the recommended card. After early bird, keep the line and drop the discount claim.
+     */
+    recommendedEnrollSentence(offerActive) {
+        if (offerActive) {
+            return "It's time to enroll in the next semester. Lock in your spot early and save with our Early Bird Discounts.";
         }
+        return "It's time to enroll in the next semester.";
+    }
+    /**
+     * True only while the early-bird deadline is still in the future.
+     */
+    isEarlyBirdOfferActive(deadlineString) {
+        if (!deadlineString) return false;
+        const parsed = new Date(String(deadlineString).replace(' ', 'T'));
+        return !isNaN(parsed.getTime()) && parsed.getTime() > Date.now();
+    }
+    /**
+     * Hide the early-bird badge and countdown after the offer, and rewrite the enroll sentence.
+     */
+    setEarlyBirdOfferVisible(contextEl, visible) {
+        if (!contextEl) return;
+        const display = visible ? '' : 'none';
+        const badge = contextEl.querySelector('.early-bird-rounded-div');
+        if (badge) badge.style.display = display;
+        const offerLabel = contextEl.querySelector('.offer-text-gray');
+        const offerWrap = offerLabel && offerLabel.closest('.next-recomm-prog-flex-wrapper');
+        if (offerWrap) offerWrap.style.display = display;
+        const texts = contextEl.querySelectorAll('[data-portal="next-recomm-prog-text"]');
+        // Keep the enroll line. After early bird, change the sentence instead of removing it.
+        if (texts.length > 1) {
+            texts[1].style.display = '';
+            texts[1].textContent = this.recommendedEnrollSentence(visible);
+        }
+        const modalOffer = contextEl.querySelector('.early-bird-info-rounded-div');
+        if (modalOffer) modalOffer.style.display = display;
+    }
+
+    /**
+     * Show the live early-bird offer, or rewrite the enroll sentence after it ends.
+     */
+    syncEarlyBirdOffer(contextEl, deadlineString) {
+        if (!contextEl) return;
+        const active = this.isEarlyBirdOfferActive(deadlineString);
+        this.setEarlyBirdOfferVisible(contextEl, active);
+        if (!active) {
+            if (contextEl._countdownInterval) {
+                clearInterval(contextEl._countdownInterval);
+                contextEl._countdownInterval = null;
+            }
+            return;
+        }
+        this.startOfferCountdown(contextEl, deadlineString);
     }
     /**
      * Updates button visibility based on bundle status and registration timing
@@ -491,8 +573,9 @@ class Portal {
      */
     updateButtonVisibility(recommendedSection, recommendedLevel, timeBasedVisibility, studentData) {
         // Get the buttons
-        const registerNowBtn = recommendedSection.querySelector('#enroll-now-btn-2');
-        const learnMoreBtn = recommendedSection.querySelector('[data-portal="next-recomm-learn-more"]');
+        const registerNowBtn = this.recommendedRegisterButton(recommendedSection);
+        const learnMoreBtn = recommendedSection.querySelector('[data-portal="next-recomm-learn-more"]')
+            || (this.recommendedButtonRow(recommendedSection) && this.recommendedButtonRow(recommendedSection).querySelector('[data-portal="next-recomm-learn-more"]'));
 
         if (!registerNowBtn || !learnMoreBtn) return;
 
@@ -562,8 +645,96 @@ class Portal {
      */
     checkReturnerConversion(recommendedLevel) {
         // Check if returner conversion is published in recommendedLevel
-        const result = recommendedLevel && recommendedLevel.level;
+        const result = recommendedLevel && (recommendedLevel.level || (recommendedLevel.levels && recommendedLevel.levels.length));
         return result;
+    }
+    /**
+     * Ordered recommendation options from the portal payload.
+     * Prefers levels[]; falls back to the legacy single level name.
+     */
+    recommendedLevelOptions(recommendedLevel) {
+        if (!recommendedLevel || typeof recommendedLevel !== 'object') return [];
+        if (Array.isArray(recommendedLevel.levels) && recommendedLevel.levels.length) {
+            return recommendedLevel.levels
+                .filter((item) => item && (item.name || item.id))
+                .map((item) => ({
+                    id: item.id || '',
+                    name: item.name || '',
+                    url: this.programPageUrl(item.id, item.name, item.url),
+                }));
+        }
+        if (recommendedLevel.level) {
+            return [{
+                id: '',
+                name: recommendedLevel.level,
+                url: this.programPageUrl('', recommendedLevel.level, ''),
+            }];
+        }
+        return [];
+    }
+    /**
+     * Public checkout URL for a recommended level.
+     * Customized Track is /programs/customized-learning, not the database id.
+     */
+    programPageUrl(levelId, levelName, existingUrl) {
+        if (existingUrl) return existingUrl;
+        const id = String(levelId || '');
+        if (id === 'customizedtrack') return 'https://www.bergendebate.com/programs/customized-learning';
+        if (id === 'X') return 'https://www.bergendebate.com/programs/level-x';
+        if (id === 'worldschools') return 'https://www.bergendebate.com/programs/world-schools';
+        const slug = String(levelName || '')
+            .toLowerCase()
+            .replace(/\s+/g, '-')
+            .replace(/[^a-z0-9-]/g, '');
+        return slug ? `https://www.bergendebate.com/programs/${slug}` : '';
+    }
+    /**
+     * Headline / Learn More label: one name, or names joined with " or ".
+     */
+    recommendedLevelLabel(options) {
+        return (options || []).map((item) => item.name).filter(Boolean).join(' or ');
+    }
+    /**
+     * True when a future class matches this recommended level, session, and year.
+     */
+    isRecommendedLevelPurchased(studentData, recommendedLevel, option) {
+        const sessions = studentData?.futureSession;
+        const sessionLabel = recommendedLevel?.session;
+        const year = recommendedLevel?.year;
+        if (!Array.isArray(sessions) || !option || !sessionLabel || year == null || year === '') {
+            return false;
+        }
+        const recommendedSession = `${String(sessionLabel).trim()} ${String(year).trim()}`.toLowerCase();
+        const optionName = String(option.name || '').trim().toLowerCase();
+        const optionId = String(option.id || '').trim().toLowerCase();
+        return sessions.some((session) => {
+            // Bundle rows have no classId; a withdrawn class can still need the card
+            if (!session || session.isRefunded || !session.classId) return false;
+            const futureSessionName = String(session.sessionName || '').trim().toLowerCase();
+            if (futureSessionName !== recommendedSession) return false;
+            const futureLevel = String(session.classDetail?.classLevel || '').trim().toLowerCase();
+            const futureLevelId = futureLevel.replace(/^level\s+/, '');
+            return futureLevel === optionName
+                || (optionId && futureLevelId === optionId)
+                || (optionId === 'customizedtrack' && (futureLevel.includes('customized') || futureLevelId === 'customizedtrack'));
+        });
+    }
+    /**
+     * Unpurchased recommendations in stored order. Does not mutate the payload.
+     */
+    unpurchasedRecommendedLevels(recommendedLevel, studentData) {
+        return this.recommendedLevelOptions(recommendedLevel).filter(
+            (option) => !this.isRecommendedLevelPurchased(studentData, recommendedLevel, option)
+        );
+    }
+    /**
+     * Display copy of recommendedLevel with the filtered option list.
+     */
+    withRecommendedOptions(recommendedLevel, options) {
+        const copy = Object.assign({}, recommendedLevel || {});
+        copy.levels = options || [];
+        copy.level = options && options[0] ? options[0].name : '';
+        return copy;
     }
     /**
      * Determines time-based visibility for pre-registration and registration periods
@@ -650,7 +821,7 @@ class Portal {
         const recommendedTextEl = document.getElementById('modal-recommended-text');
         if (recommendedTextEl) {
             const sessionYear = [recommendedLevel.session, recommendedLevel.year].filter(Boolean).join(' ');
-            const levelLabel = recommendedLevel.level || '';
+            const levelLabel = this.recommendedLevelLabel(this.recommendedLevelOptions(recommendedLevel)) || recommendedLevel.level || '';
             const gradeLabel = recommendedLevel.grade || '';
 
             let recommendedText = 'Recommended: ';
@@ -675,11 +846,8 @@ class Portal {
             const amountStr = typeof discountAmount === 'number' ? `$${discountAmount}` : (String(discountAmount).startsWith('$') ? discountAmount : `$${discountAmount}`);
             earlyBirdTextEl.textContent = `Early Bird Discount Available | Save ${amountStr}!`;
         }
-        // Update countdown in modal if deadline exists
-        const earlyBirdDeadline = student?.recommendedLevel?.earlyBirdDeadlineDate;
-        if (earlyBirdDeadline) {
-            this.startOfferCountdown(modal, earlyBirdDeadline);
-        }
+        // Modal early-bird block follows the same deadline as the recommended cards.
+        this.syncEarlyBirdOffer(modal, student && student.recommendedLevel && student.recommendedLevel.earlyBirdDeadlineDate);
 
         // Update modal's Enroll Now button link
         this.updateEnrollNowLinks(modal, recommendedLevel, tabPane, studentData);
@@ -687,7 +855,7 @@ class Portal {
         // Update "Why This Program" section
         const whyProgramTextEl = modal.querySelector('.why-this-program-rounded-div .dm-sans.blue-text');
         if (whyProgramTextEl) {
-            const levelLabel = recommendedLevel.level || recommendedLevel.grade || 'this level';
+            const levelLabel = this.recommendedLevelLabel(this.recommendedLevelOptions(recommendedLevel)) || recommendedLevel.level || recommendedLevel.grade || 'this level';
             whyProgramTextEl.textContent = `Based on ${studentName}'s current level and performance, we recommend enrolling in ${levelLabel} for continued skill growth and advanced debate techniques.`;
         }
     }
@@ -701,40 +869,81 @@ class Portal {
     updateEnrollNowLinks(contextEl, recommendedLevel, tabPane, studentData) {
         if (!contextEl || !recommendedLevel) return;
 
-        // Get the level from recommendedLevel
-        const level = recommendedLevel.level || recommendedLevel.grade || '';
+        const options = this.recommendedLevelOptions(recommendedLevel);
+        const level = (options[0] && options[0].name) || recommendedLevel.level || recommendedLevel.grade || '';
         if (!level) return;
-
-        // Convert level to URL format (e.g., "Level 3B" -> "level-3b")
-        const levelUrl = level.toLowerCase()
-            .replace(/\s+/g, '-')  // Replace spaces with hyphens
-            .replace(/[^a-z0-9-]/g, ''); // Remove any other special characters
 
         // Check if recommended condition matches (hasBundle or hasReturnerConversion)
         const hasReturnerConversion = this.checkReturnerConversion(recommendedLevel);
         const timeBasedVisibility = this.getTimeBasedVisibility(recommendedLevel, studentData);
         const hasRecommendedCondition = hasReturnerConversion && timeBasedVisibility.showRegistration;
 
-        // Generate the enrollment URL based on condition
-        let enrollUrl;
-        if (hasRecommendedCondition) {
-            enrollUrl = `https://www.bergendebate.com/programs/${levelUrl}`;
-        } else {
-            enrollUrl = 'https://www.bergendebate.com/classes-overview';
-        }
+        // One recommendation keeps the existing single link; several become a menu.
+        const fallbackUrl = hasRecommendedCondition
+            ? ((options[0] && options[0].url) || this.programPageUrl('', level, ''))
+            : 'https://www.bergendebate.com/classes-overview';
 
-        // Find and update all Enroll Now buttons in the context
         const enrollButtons = document.getElementById('enroll-now-btn');
-        if (enrollButtons) {
-            enrollButtons.href = enrollUrl;
-            enrollButtons.target = '_blank'; // Open in new tab
-        }
-        const enrollButtons2 = tabPane.querySelector('#enroll-now-btn-2');
-        if (enrollButtons2) {
-            enrollButtons2.href = enrollUrl;
-            enrollButtons2.target = '_blank'; // Open in new tab
-        }
+        this.applyRecommendedEnrollControl(enrollButtons, hasRecommendedCondition ? options : [], fallbackUrl);
+        const enrollButtons2 = tabPane && tabPane.querySelector ? tabPane.querySelector('#enroll-now-btn-2') : null;
+        this.applyRecommendedEnrollControl(enrollButtons2, hasRecommendedCondition ? options : [], fallbackUrl);
     }
+    /**
+     * Point Register Now / Enroll Now at one program, or a dropdown when several remain.
+     */
+    applyRecommendedEnrollControl(button, options, fallbackUrl) {
+        if (!button) return;
+        const wrap = button.parentElement;
+        if (wrap) {
+            wrap.querySelectorAll('[data-recomm-level-menu]').forEach((el) => el.remove());
+            if (wrap._recommMenuCloser) {
+                document.removeEventListener('click', wrap._recommMenuCloser);
+                wrap._recommMenuCloser = null;
+            }
+        }
+        button.onclick = null;
+        if (!options || options.length <= 1) {
+            button.href = (options && options[0] && options[0].url) || fallbackUrl;
+            button.target = '_blank';
+            return;
+        }
+        button.href = '#';
+        button.removeAttribute('target');
+        button.onclick = (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            const existing = wrap && wrap.querySelector('[data-recomm-level-menu]');
+            if (existing) {
+                existing.remove();
+                return;
+            }
+            const menu = document.createElement('div');
+            menu.setAttribute('data-recomm-level-menu', '1');
+            // Dropdown sits under Register Now so the parent can pick one remaining level.
+            menu.style.cssText = 'position:absolute;z-index:20;min-width:168px;margin-top:6px;padding:6px 0;background:#fff;border:1px solid #e4d4d7;border-radius:12px;box-shadow:0 8px 20px rgba(80,20,30,0.12);';
+            options.forEach((option) => {
+                const link = document.createElement('a');
+                link.href = option.url;
+                link.target = '_blank';
+                link.textContent = option.name;
+                link.style.cssText = 'display:block;padding:8px 14px;color:#6b2430;text-decoration:none;font-weight:600;';
+                menu.appendChild(link);
+            });
+            if (wrap) {
+                wrap.style.position = 'relative';
+                wrap.appendChild(menu);
+                wrap._recommMenuCloser = (closeEvent) => {
+                    if (!wrap.contains(closeEvent.target)) {
+                        menu.remove();
+                        document.removeEventListener('click', wrap._recommMenuCloser);
+                        wrap._recommMenuCloser = null;
+                    }
+                };
+                setTimeout(() => document.addEventListener('click', wrap._recommMenuCloser), 0);
+            }
+        };
+    }
+
     /**
      * Adds click event listener to Learn More button
      * @param {HTMLElement} recommendedSection - The recommended section element
@@ -744,18 +953,16 @@ class Portal {
      */
     addLearnMoreClickEvent(recommendedSection, student, recommendedLevel, studentData) {
         var $this = this
-        const learnMoreBtn = recommendedSection.querySelector('[data-portal="next-recomm-learn-more"]');
+        const learnMoreBtn = recommendedSection.querySelector('[data-portal="next-recomm-learn-more"]')
+            || (this.recommendedButtonRow(recommendedSection) && this.recommendedButtonRow(recommendedSection).querySelector('[data-portal="next-recomm-learn-more"]'));
         if (!learnMoreBtn) return;
 
-        // Remove existing event listeners to prevent duplicates
-        learnMoreBtn.removeEventListener('click', this.handleLearnMoreClick);
-
-        // Add new click event
-        learnMoreBtn.addEventListener('click', (e) => {
+        // Replace the handler so a re-render does not stack Learn More clicks.
+        learnMoreBtn.onclick = (e) => {
             e.preventDefault();
             this.handleLearnMoreClick();
-            $this.updateModalContent(student, recommendedLevel, studentData);
-        });
+            $this.updateModalContent(student, recommendedLevel, '', studentData);
+        };
     }
     /**
      * Handles Learn More button click - shows modal and adds close events
@@ -799,8 +1006,11 @@ class Portal {
                 daysEl.textContent = '0';
                 hoursEl.textContent = '00';
                 minutesEl.textContent = '00';
+                if (secondsEl) secondsEl.textContent = '00';
                 clearInterval(contextEl._countdownInterval);
                 contextEl._countdownInterval = null;
+                // Offer ended, so rewrite the enroll sentence instead of leaving a zero timer.
+                this.setEarlyBirdOfferVisible(contextEl, false);
                 return;
             }
 
