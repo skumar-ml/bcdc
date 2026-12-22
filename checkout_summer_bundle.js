@@ -451,6 +451,24 @@ class CheckOutWebflow {
 	getCheckoutStudentProfilesBaseUrl() {
 		return window.BDC_API.reporting;
 	}
+	// The dropdown and the Choose Student cards both need this list. Share one
+	// in-flight request so checkout does not call the API twice.
+	loadCheckoutStudentProfiles() {
+		if (this._checkoutStudentProfilesPromise) {
+			return this._checkoutStudentProfilesPromise;
+		}
+		var $this = this;
+		this._checkoutStudentProfilesPromise = this.fetchData(
+			"getCheckoutStudentProfiles/" + this.memberData.memberId,
+			this.getCheckoutStudentProfilesBaseUrl()
+		).then(function (response) {
+			return $this.normalizeCheckoutStudentProfiles(response);
+		}).catch(function (error) {
+			$this._checkoutStudentProfilesPromise = null;
+			throw error;
+		});
+		return this._checkoutStudentProfilesPromise;
+	}
 	// Normalize getCheckoutStudentProfiles payload; API has no parentEmail — use account email.
 	normalizeCheckoutStudentProfiles(response) {
 		var list = response;
@@ -541,12 +559,8 @@ class CheckOutWebflow {
 		this.createCustomSelectDisplay(selectBox, []);
 		var displayText = selectBox.parentElement.querySelector('.custom-select-display-text');
 		try {
-			// Pull this member's saved students from the checkout profiles gateway
-			var profilesResponse = await this.fetchData(
-				"getCheckoutStudentProfiles/" + this.memberData.memberId,
-				this.getCheckoutStudentProfilesBaseUrl()
-			);
-			var data = this.normalizeCheckoutStudentProfiles(profilesResponse);
+			// Pull this member's saved students from the shared checkout profiles request
+			var data = await this.loadCheckoutStudentProfiles();
 			// No saved students: disable the dropdown with a hint, show "create new student" instead
 			if (data == "No data Found" || !Array.isArray(data) || data.length == 0) {
 				selectBox.disabled = true;
@@ -650,11 +664,8 @@ class CheckOutWebflow {
 		});
 
 		try {
-			var profilesResponse = await this.fetchData(
-				"getCheckoutStudentProfiles/" + this.memberData.memberId,
-				this.getCheckoutStudentProfilesBaseUrl()
-			);
-			var profiles = this.normalizeCheckoutStudentProfiles(profilesResponse)
+			// Reuse the same in-flight profiles request as the dropdown.
+			var profiles = (await this.loadCheckoutStudentProfiles())
 				.filter(function (item) { return item && item.studentName; });
 
 			if (profiles.length === 0) {
@@ -2218,11 +2229,9 @@ class CheckOutWebflow {
 			this.attachChromeBackRefreshHandler();
 			// Update basic data
 			this.updateBasicData();
-			// Populate saved student profiles dropdown
+			// Dropdown and Choose Student cards share one getCheckoutStudentProfiles call.
 			this.updateOldStudentList();
-			// Fetch saved student profiles for the choose-student-card UI and wire
-			// up the "create new student" card and loader stays visible until this
-			// resolves.
+			// Loader stays visible until the shared profiles request paints the cards.
 			await this.renderCheckoutStudentProfileCards();
 			this._bindCreateStudentContainerClick();
 			// Hide spinner 
