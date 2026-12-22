@@ -103,11 +103,6 @@ class CheckOutWebflow {
 		// Dollars from getSummerSessionDetails achPrice/cardPrice (cents / 100).
 		this._catalogAchDollars = 0;
 		this._catalogCardDollars = 0;
-		// Keep full-program amounts so session toggles can swap back from one-week.
-		this._fullCatalogAchDollars = 0;
-		this._fullCatalogCardDollars = 0;
-		this._oneWeekAchDollars = 0;
-		this._oneWeekCardDollars = 0;
 		// Wipe stale checkout localStorage if the user just came back from a
 		// successful Stripe payment (referrer = /payment-confirmation). Must
 		// run before any localStorage reads so the form doesn't prefill old
@@ -224,9 +219,8 @@ class CheckOutWebflow {
 				card.classList.remove('core-product-selected');
 			});
 			coreProductContainer.classList.add('core-product-selected');
-			// Session pick is real user intent — allow visible catalog/one-week amounts to paint.
+			// Session pick is real user intent. The program price does not change.
 			$this._upsellInteracted = true;
-			$this.applyPricesForSelectedSession(sessionProData);
 			$this.updateLocation(sessionProData);
 
 		});
@@ -1203,7 +1197,7 @@ class CheckOutWebflow {
 			"cardAmount": Math.round(parseFloat(requestCardAmount || 0) * 100),
 			"utm_source": (localUtmSource != null) ? localUtmSource : "null"
 		}
-		// When a session is already checked, charge oneWeek* cents for sub-session leaves.
+		// Enroll the selected session. Stripe still bills the program ACH/card price.
 		var checkedSession = document.querySelector('input[name = checkbox]:checked');
 		if (checkedSession && checkedSession.value) {
 			data.summerSessionId = parseInt(checkedSession.value, 10);
@@ -1901,60 +1895,12 @@ class CheckOutWebflow {
 		this._syncCoreDataFromCatalog();
 	}
 
-	// Page price before any session pick — Webflow CMS two-week amount.
-	_rememberPagePrice() {
-		if (this._pageAchDollars > 0) return;
-		var coreInput = document.getElementById("core_product_price");
-		var ach = coreInput ? parseFloat(String(coreInput.value).replace(/,/g, "")) : 0;
-		if (ach > 0) this._pageAchDollars = ach;
-		var card = this.memberData && this.memberData.cardAmount
-			? parseFloat(String(this.memberData.cardAmount).replace(/,/g, ""))
-			: 0;
-		if (card > 0) this._pageCardDollars = card;
-	}
-
-	// Sub-session leaves use oneWeek*; two-week mains keep the page price.
-	applyPricesForSelectedSession(sessionProData) {
-		var isLeaf = sessionProData && sessionProData.parentSummerSessionId != null
-			&& sessionProData.parentSummerSessionId !== "";
-		if (isLeaf && this._oneWeekAchDollars > 0) {
-			this._applyDisplayedCatalogAmounts(
-				this._oneWeekAchDollars,
-				this._oneWeekCardDollars > 0 ? this._oneWeekCardDollars : this._fullCatalogCardDollars
-			);
-			return;
-		}
-		// achPrice was saved equal to oneWeek*. A two-week click has to put the page price back.
-		var collapsed = this._oneWeekAchDollars > 0
-			&& Math.abs(this._fullCatalogAchDollars - this._oneWeekAchDollars) < 0.01;
-		if (collapsed && this._pageAchDollars > this._fullCatalogAchDollars) {
-			var pageCard = this._pageCardDollars > 0 ? this._pageCardDollars : 0;
-			this._applyDisplayedCatalogAmounts(this._pageAchDollars, pageCard);
-			if (!(pageCard > 0)) this._catalogCardDollars = 0;
-			return;
-		}
-		if (this._fullCatalogAchDollars > 0) {
-			this._applyDisplayedCatalogAmounts(
-				this._fullCatalogAchDollars,
-				this._fullCatalogCardDollars
-			);
-		}
-	}
-
-	// Store Mongo cents. Do not paint until a one-week leaf is selected.
+	// Paint the program's single ACH/card price. Session choice does not change it.
 	applySummerCatalogPrices(apiData) {
-		this._rememberPagePrice();
 		var achDollars = this._catalogCentsToDollars(apiData && apiData.achPrice);
 		if (achDollars == null) return;
-		this._fullCatalogAchDollars = achDollars;
 		var cardDollars = this._catalogCentsToDollars(apiData && apiData.cardPrice);
-		if (cardDollars != null) this._fullCatalogCardDollars = cardDollars;
-		var oneWeekAch = this._catalogCentsToDollars(apiData && apiData.oneWeekAchPrice);
-		this._oneWeekAchDollars = oneWeekAch != null ? oneWeekAch : 0;
-		var oneWeekCard = this._catalogCentsToDollars(apiData && apiData.oneWeekCardPrice);
-		this._oneWeekCardDollars = oneWeekCard != null ? oneWeekCard : 0;
-		this._programWeekLength = apiData && apiData.weekLength ? String(apiData.weekLength) : "";
-		// Leave the CMS price on screen. Session select swaps in one-week cents.
+		this._applyDisplayedCatalogAmounts(achDollars, cardDollars);
 	}
 
 	// Reset Deposit (Due Now) and payment totals after Chrome back from Stripe.
