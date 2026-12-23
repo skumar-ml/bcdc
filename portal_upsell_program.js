@@ -90,7 +90,17 @@ class DisplaySuppProgram {
       if (!response.ok) {
         throw new Error("Network response was not ok");
       }
-      const data = await response.json();
+      const text = await response.text();
+      let data;
+      try {
+        data = JSON.parse(text);
+      } catch (parseError) {
+        // Selling student list returns plain-text "No data Found" when the family has no purchases yet
+        if (text.trim() === "No data Found") {
+          return "No data Found";
+        }
+        throw parseError;
+      }
       console.log("Fetch success", {
         endpoint: endpoint,
         count: Array.isArray(data) ? data.length : undefined,
