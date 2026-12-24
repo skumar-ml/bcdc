@@ -650,16 +650,45 @@ class DisplaySuppProgram {
         }
         return false;
       }
-      if (ids.includes(106) && student.isSummerProgram) {
+      if (this.selectedIncludesSummerUpsell(ids) && student.isSummerProgram) {
         if (!quietLog) {
-          console.log("Excluding student: 106 selected with summer student", {
+          console.log("Excluding student: summer upsell selected with summer student", {
             studentName: student.studentName,
             paymentId: student.paymentId,
+            selectedUpsellIds: ids,
           });
         }
         return false;
       }
       return true;
+    });
+  }
+  /** True when the selected offer is the current Summer upsell (sessionId 2), not a hardcoded year id. */
+  selectedIncludesSummerUpsell(selectedUpsellIds) {
+    const ids = (selectedUpsellIds || [])
+      .map((id) => Number(id))
+      .filter((id) => !Number.isNaN(id));
+    // 2026 portal hide used 106; keep it if that catalog row is missing sessionId
+    if (ids.includes(106)) {
+      return true;
+    }
+    const programs = [];
+    (Array.isArray(this.$bundleData) ? this.$bundleData : []).forEach((program) => {
+      programs.push(program);
+    });
+    // Portal getUpsellProgram returns session blocks; flatten so sessionId 2 is visible
+    (Array.isArray(this.$suppPro) ? this.$suppPro : []).forEach((block) => {
+      if (block && Array.isArray(block.upsellPrograms)) {
+        block.upsellPrograms.forEach((program) => programs.push(program));
+      } else if (block) {
+        programs.push(block);
+      }
+    });
+    return programs.some((program) => {
+      return (
+        ids.includes(Number(program.upsellProgramId)) &&
+        Number(program.sessionId) === 2
+      );
     });
   }
   hasStudentPurchasedSelectedUpsell(student, selectedUpsellIds) {
