@@ -32,6 +32,32 @@ class PaymentHistory {
         return runner(url, options);
     }
 
+    /**
+     * Reuse the page-load GET cache when utils.js is present; otherwise keep the old fetch path.
+     * @param {string} url
+     * @returns {Promise<{ok: boolean, data: *, text: string}>}
+     */
+    async readJsonGet(url) {
+        if (typeof window.bdcSharedJsonGet === "function") {
+            return window.bdcSharedJsonGet(url);
+        }
+        const response = await this.apiFetch(url);
+        // Some fetch mocks only implement json(); live Response has text()
+        if (typeof response.text !== "function") {
+            const data = await response.json();
+            return { ok: response.ok, data: data, text: "" };
+        }
+        const text = await response.text();
+        let data = null;
+        try {
+            data = text ? JSON.parse(text) : null;
+        } catch (parseError) {
+            if (String(text).trim() === "No data Found") data = "No data Found";
+            else throw parseError;
+        }
+        return { ok: response.ok, data: data, text: text };
+    }
+
     // Hide spinner and show empty state instead of stuck Webflow template
     showRenderFailure() {
         if (this.spinner) this.spinner.style.display = "none";
@@ -42,11 +68,11 @@ class PaymentHistory {
 
     // Fetches portal detail data from the API
     async fetchData() {
-        const response = await this.apiFetch(
+        const result = await this.readJsonGet(
             `${this.data.apiBaseURL}getPortalDetail/${this.data.memberId}`
         );
-        if (!response.ok) throw new Error("Network response was not ok");
-        const apiData = await response.json();
+        if (!result.ok) throw new Error("Network response was not ok");
+        const apiData = result.data;
         this.logPortalDetailDepositDates(apiData);
         return apiData;
     }
@@ -54,13 +80,13 @@ class PaymentHistory {
     // Fetches millions transaction data from the API
     async fetchMillionsData() {
         try {
-            const response = await this.apiFetch(
+            const result = await this.readJsonGet(
                 `${this.data.apiBaseURL}getMillionsTransactionData/${this.data.memberId}`
             );
-            if (!response.ok) {
+            if (!result.ok) {
                 return { millions_transactions: [] };
             }
-            const millionsData = await response.json();
+            const millionsData = result.data;
             // Normalize so callers can always use .millions_transactions
             if (Array.isArray(millionsData)) {
                 return { millions_transactions: millionsData };
@@ -83,9 +109,9 @@ class PaymentHistory {
             const memberId = this.data.memberId;
             const base = (window.BDC_API && window.BDC_API.referral) || this.data.apiBaseURL;
             if (!memberId || !base) return 0;
-            const response = await this.apiFetch(`${base}getCreditBalance/${memberId}`);
-            if (!response.ok) return 0;
-            const apiData = await response.json();
+            const result = await this.readJsonGet(`${base}getCreditBalance/${memberId}`);
+            if (!result.ok) return 0;
+            const apiData = result.data;
             const amount = parseFloat(apiData?.creditBalance?.creditBalance);
             return Number.isFinite(amount) ? amount : 0;
         } catch (error) {
@@ -111,12 +137,11 @@ class PaymentHistory {
         paidResource.style.display = "none";
         if (this.spinner) this.spinner.style.display = "block";
 
-        // Fetch all required data in parallel
-        const [data, millionsData, creditBalance] = await Promise.all([
-            this.fetchData(),
-            this.fetchMillionsData(),
-            this.fetchCreditBalance(),
-        ]);
+        // Start every Payment History call together so sidebar can join the same in-flight GETs
+        const portalPromise = this.fetchData();
+        const creditPromise = this.fetchCreditBalance();
+        const millionsPromise = this.fetchMillionsData();
+        const [data, creditBalance] = await Promise.all([portalPromise, creditPromise]);
         this.memberCreditBalance = creditBalance;
 
         // Check if data exists
@@ -126,8 +151,8 @@ class PaymentHistory {
             return false;
         }
 
-        // Setup tabs with the fetched data
-        const millions_transactions = millionsData.millions_transactions || [];
+        // Paint invoice tabs as soon as portal + credits are ready
+        this.millionsTransactions = [];
         this.setupTabs(data);
 
         // Redraw Webflow tabs and show content
@@ -139,16 +164,14 @@ class PaymentHistory {
             console.warn("Webflow tabs redraw skipped", error);
         }
         paidResource.style.display = "block";
-        setTimeout(() => {
-            if (this.spinner) this.spinner.style.display = "none";
-        }, 500);
+        if (this.spinner) this.spinner.style.display = "none";
 
         // Initialize invoice breakdown links
         this.initializeInvoiceBreakdownLinks();
 
         // Update sidebar millions count for initially active tab
         this.updateSidebarMillionsCount(
-            millions_transactions,
+            this.millionsTransactions,
             this.getCurrentStudentName()
         );
 
@@ -157,11 +180,18 @@ class PaymentHistory {
             tab.addEventListener("click", () => {
                 setTimeout(() => {
                     this.updateSidebarMillionsCount(
-                        millions_transactions,
+                        this.millionsTransactions,
                         this.getCurrentStudentName()
                     );
                 }, 0);
             });
+        });
+        millionsPromise.then((lateMillions) => {
+            this.millionsTransactions = lateMillions.millions_transactions || [];
+            this.updateSidebarMillionsCount(
+                this.millionsTransactions,
+                this.getCurrentStudentName()
+            );
         });
     }
     getCurrentStudentName = () => {

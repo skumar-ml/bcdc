@@ -74,7 +74,15 @@ async function run() {
     const sidebarSrc = fs.readFileSync(path.join(__dirname, "sidebar.js"), "utf8");
     assert.ok(sidebarSrc.includes("bdcSharedJsonGet"), "sidebar joins the shared GET cache");
 
-    console.log("portal_dashboard_load_selftest: 6 checks passed");
+    const paymentSrc = fs.readFileSync(path.join(__dirname, "payment_history.js"), "utf8");
+    assert.ok(paymentSrc.includes("bdcSharedJsonGet"), "payment history joins the shared GET cache");
+    assert.ok(paymentSrc.includes("millionsPromise.then"), "payment history paints before millions finish");
+    assert.ok(!/setTimeout\(\(\) => \{\s*if \(this\.spinner\) this\.spinner\.style\.display = "none";\s*\}, 500\);/.test(paymentSrc), "payment history spinner no longer waits an extra 500ms");
+
+    const referralSrc = fs.readFileSync(path.join(__dirname, "referrals.js"), "utf8");
+    assert.ok(referralSrc.includes("bdcSharedJsonGet"), "referral joins the shared GET cache");
+
+    console.log("portal_dashboard_load_selftest: 10 checks passed");
 }
 
 run().catch((error) => {

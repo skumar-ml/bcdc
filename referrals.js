@@ -134,9 +134,18 @@ class ReferralProgram {
     const portalBaseUrl = this.getPortalApiBaseUrl();
     if (!portalBaseUrl) return null;
     try {
-      const res = await bdcFetch(`${portalBaseUrl}getPortalDetail/${this.memberId}`);
+      const url = `${portalBaseUrl}getPortalDetail/${this.memberId}`;
+      // Join sidebar's in-flight call when utils.js installed the page cache
+      if (typeof window.bdcSharedJsonGet === "function") {
+        const result = await window.bdcSharedJsonGet(url);
+        if (!result.ok) return null;
+        return result.data;
+      }
+      const res = await bdcFetch(url);
       if (!res.ok) return null;
-      return res.json();
+      const text = await res.text();
+      if (String(text).trim() === "No data Found") return "No data Found";
+      return text ? JSON.parse(text) : null;
     } catch (error) {
       console.error("Fetch portal detail error:", error);
       return null;
