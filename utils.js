@@ -24,16 +24,57 @@ class Utils {
      */
     async fetchData(endpoint, apiBaseUrl) {
         try {
-            const response = await bdcFetch(`${apiBaseUrl}${endpoint}`);
-            if (!response.ok) {
+            const result = await Utils.sharedJsonGet(`${apiBaseUrl}${endpoint}`);
+            if (!result.ok) {
                 throw new Error("Network response was not ok");
             }
-            const data = await response.json();
-            return data;
+            return result.data;
         } catch (error) {
             console.error("Error fetching data:", error);
             throw error;
         }
+    }
+
+    /**
+     * One in-flight GET per URL for this page load.
+     * Dashboard, sidebar, and credits all hit the same member endpoints.
+     * @param {string} url
+     * @returns {Promise<{ok: boolean, status: number, data: *, text: string}>}
+     */
+    static sharedJsonGet(url) {
+        if (!url) {
+            return Promise.reject(new Error("Missing URL"));
+        }
+        window.__bdcJsonGetCache = window.__bdcJsonGetCache || {};
+        if (!window.__bdcJsonGetCache[url]) {
+            window.__bdcJsonGetCache[url] = (async () => {
+                const runner = typeof bdcFetch === "function" ? bdcFetch : fetch;
+                const response = await runner(url);
+                const text = await response.text();
+                let data = null;
+                try {
+                    data = text ? JSON.parse(text) : null;
+                } catch (parseError) {
+                    // getPortalDetail returns this plain-text sentinel for empty families
+                    if (String(text).trim() === "No data Found") {
+                        data = "No data Found";
+                    } else {
+                        throw parseError;
+                    }
+                }
+                return {
+                    ok: response.ok,
+                    status: response.status,
+                    data: data,
+                    text: text,
+                };
+            })().catch((error) => {
+                // Failed calls must not stick; the next caller should retry
+                delete window.__bdcJsonGetCache[url];
+                throw error;
+            });
+        }
+        return window.__bdcJsonGetCache[url];
     }
 
     /**
@@ -321,3 +362,6 @@ class Utils {
         }
     }
 }
+
+// Portal and sidebar load after utils.js and reuse this page-load GET cache
+window.bdcSharedJsonGet = Utils.sharedJsonGet;
