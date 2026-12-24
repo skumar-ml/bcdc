@@ -33,9 +33,14 @@ class Sidebar {
     const portalBaseUrl = this.data.apiBaseURL || window.__portalApiBaseURL;
     if (!portalBaseUrl) return null;
     try {
-      const response = await bdcFetch(
-        `${portalBaseUrl}getPortalDetail/${this.data.memberId}`
-      );
+      const url = `${portalBaseUrl}getPortalDetail/${this.data.memberId}`;
+      // Join Portal's in-flight call when utils.js installed the page cache
+      if (typeof window.bdcSharedJsonGet === "function") {
+        const result = await window.bdcSharedJsonGet(url);
+        if (!result.ok) throw new Error("Network response was not ok");
+        return result.data;
+      }
+      const response = await bdcFetch(url);
       if (!response.ok) throw new Error("Network response was not ok");
       return response.json();
     } catch (error) {
@@ -170,19 +175,35 @@ class Sidebar {
 
   // Fetches announcements and updates the count
   async fetchAnnouncements() {
-      const response = await bdcFetch(
-          `${this.data.bTypeApiBaseURL}getAnnouncement/${this.data.memberId}`
-      );
-      if (!response.ok) {
+      const url = `${this.data.bTypeApiBaseURL}getAnnouncement/${this.data.memberId}`;
+      try {
+          let data;
+          if (typeof window.bdcSharedJsonGet === "function") {
+              const result = await window.bdcSharedJsonGet(url);
+              if (!result.ok) {
+                  return [];
+              }
+              data = result.data;
+          } else {
+              const response = await bdcFetch(url);
+              if (!response.ok) {
+                  return [];
+              }
+              data = await response.json();
+          }
+          this.updateAnnouncement(data);
+          return data;
+      } catch (error) {
+          console.error("Fetch announcements error:", error);
           return [];
       }
-      const data = await response.json();
-      this.updateAnnouncement(data);
-      return data;
   }
   // Updates the announcement count badge in the sidebar
   updateAnnouncement(announcementData) {
-      const announcementLength = announcementData.announcement.filter(ann => !ann.is_read && ann.emailId === this.data.accountEmail).length;
+      const rows = announcementData && Array.isArray(announcementData.announcement)
+          ? announcementData.announcement
+          : [];
+      const announcementLength = rows.filter(ann => !ann.is_read && ann.emailId === this.data.accountEmail).length;
       const announcementDiv = document.querySelectorAll('[data-announcements="counts"]');
       if (announcementDiv) {
           announcementDiv.forEach(div => {

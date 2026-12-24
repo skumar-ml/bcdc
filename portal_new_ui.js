@@ -41,20 +41,16 @@ class Portal {
      */
     async fetchData() {
         try {
-            const response = await bdcFetch(`${this.data.apiBaseURL}getPortalDetail/${this.data.memberId}`);
-            if (!response.ok) throw new Error('Network response was not ok');
-            const text = await response.text();
-            let apiData;
-            try {
-                apiData = JSON.parse(text);
-            } catch (parseError) {
-                // Backend returns a plain-text "No data Found" sentinel for members with no students yet
-                if (text.trim() === 'No data Found') return 'No data Found';
-                throw parseError;
+            const url = `${this.data.apiBaseURL}getPortalDetail/${this.data.memberId}`;
+            const result = await this.readJsonGet(url);
+            if (!result.ok) throw new Error('Network response was not ok');
+            const apiData = result.data;
+            // Backend returns a plain-text "No data Found" sentinel for members with no students yet
+            if (apiData === 'No data Found' || String(result.text || '').trim() === 'No data Found') {
+                return 'No data Found';
             }
             this.portalDetailApiData = apiData;
             window.__portalGetPortalDetailResponse = apiData;
-            this.logPortalDetailDepositDates(apiData);
             return apiData;
         } catch (error) {
             const portalMessage = document.querySelector('.portal-message')
@@ -66,16 +62,41 @@ class Portal {
     }
 
     /**
+     * Reuse the page-load GET cache when utils.js is present; otherwise keep the old fetch path.
+     * @param {string} url
+     * @returns {Promise<{ok: boolean, data: *, text: string}>}
+     */
+    async readJsonGet(url) {
+        if (typeof window.bdcSharedJsonGet === 'function') {
+            return window.bdcSharedJsonGet(url);
+        }
+        const response = await bdcFetch(url);
+        const text = await response.text();
+        let data = null;
+        try {
+            data = text ? JSON.parse(text) : null;
+        } catch (parseError) {
+            if (String(text).trim() === 'No data Found') data = 'No data Found';
+            else throw parseError;
+        }
+        return { ok: response.ok, data: data, text: text };
+    }
+
+    /**
      * Fetches millions transaction data for the member
      * @returns {Promise<Array>} Array of millions transaction data or empty array if failed
      */
     async fetchMillionsData() {
-        const response = await bdcFetch(`${this.data.apiBaseURL}getMillionsTransactionData/${this.data.memberId}`);
-        if (!response.ok) {
-            return [];
-        };
-        const millionsData = await response.json();
-        return millionsData;
+        try {
+            const result = await this.readJsonGet(`${this.data.apiBaseURL}getMillionsTransactionData/${this.data.memberId}`);
+            if (!result.ok) {
+                return { millions_transactions: [] };
+            }
+            return result.data || { millions_transactions: [] };
+        } catch (error) {
+            console.error('Error fetching millions data:', error);
+            return { millions_transactions: [] };
+        }
     }
 
     /**
@@ -87,9 +108,9 @@ class Portal {
             const memberId = this.data.memberId;
             const base = (window.BDC_API && window.BDC_API.referral) || this.data.apiBaseURL;
             if (!memberId || !base) return 0;
-            const response = await bdcFetch(`${base}getCreditBalance/${memberId}`);
-            if (!response.ok) return 0;
-            const apiData = await response.json();
+            const result = await this.readJsonGet(`${base}getCreditBalance/${memberId}`);
+            if (!result.ok) return 0;
+            const apiData = result.data;
             const amount = parseFloat(apiData?.creditBalance?.creditBalance);
             return Number.isFinite(amount) ? amount : 0;
         } catch (error) {
@@ -261,12 +282,16 @@ class Portal {
      * @returns {Promise<Array>} Array of announcements or empty array if failed
      */
     async fetchAnnouncements() {
-        const response = await bdcFetch(`${this.data.typeBApiBaseURL}getAnnouncement/${this.data.memberId}`);
-        if (!response.ok) {
-            return [];
+        try {
+            const result = await this.readJsonGet(`${this.data.typeBApiBaseURL}getAnnouncement/${this.data.memberId}`);
+            if (!result.ok) {
+                return { announcement: [] };
+            }
+            return result.data || { announcement: [] };
+        } catch (error) {
+            console.error('Error fetching announcements:', error);
+            return { announcement: [] };
         }
-        const data = await response.json();
-        return data;
     }
 
     /**
@@ -296,20 +321,30 @@ class Portal {
         const paidResource = document.querySelector('.portal-info-wrapper')
         paidResource.style.display = "none";
         this.spinner.style.display = "block";
-        const [data, millionsData, announcements, creditBalance] = await Promise.all([
-            this.fetchData(),
-            this.fetchMillionsData(),
-            this.fetchAnnouncements(),
-            this.fetchCreditBalance()
-        ]);
+        // Start every dashboard call together so sidebar can join the same in-flight GETs
+        const portalPromise = this.fetchData();
+        const creditPromise = this.fetchCreditBalance();
+        const millionsPromise = this.fetchMillionsData();
+        const announcementsPromise = this.fetchAnnouncements();
+        const [data, creditBalance] = await Promise.all([portalPromise, creditPromise]);
         this.memberCreditBalance = creditBalance;
         if (data == "No data Found" || !data) {
             this.hideShowFreeAndPaidResources(false);
             this.checkReferralsAccess(data);
             return false
         }
-        const millions_transactions = millionsData.millions_transactions;
-        this.setupTabs(data, millions_transactions, announcements);
+        // Paint class/invoice content as soon as portal + credits are ready
+        const millionsData = await Promise.race([
+            millionsPromise,
+            Promise.resolve({ millions_transactions: [] })
+        ]);
+        const announcements = await Promise.race([
+            announcementsPromise,
+            Promise.resolve({ announcement: [] })
+        ]);
+        this.millionsTransactions = this.normalizeMillionsTransactions(millionsData);
+        this.dashboardAnnouncements = this.normalizeAnnouncements(announcements);
+        this.setupTabs(data, this.millionsTransactions, this.dashboardAnnouncements);
         this.initTooltips();
         this.initiateLightbox();
         Webflow.require('tabs').redraw();
@@ -317,24 +352,73 @@ class Portal {
         this.initializeInvoiceAccordion();
         this.checkReferralsAccess(data);
         paidResource.style.display = "block";
-        setTimeout(() => {
-            this.spinner.style.display = "none";
-        }, 500);
+        this.spinner.style.display = "none";
+        this.dashboardContentReady = true;
 
         // Update sidebar millions count for the initially active tab
-        this.updateSidebarMillionsCount(millions_transactions, this.getCurrentStudentName());
+        this.updateSidebarMillionsCount(this.millionsTransactions, this.getCurrentStudentName());
 
         // Update sidebar millions count on tab change
         document.querySelectorAll('.portal-tab-link').forEach(tab => {
             tab.addEventListener('click', () => {
                 setTimeout(() => {
-                    this.updateSidebarMillionsCount(millions_transactions, this.getCurrentStudentName());
+                    this.updateSidebarMillionsCount(this.millionsTransactions, this.getCurrentStudentName());
                 }, 0);
             });
+        });
+        millionsPromise.then((lateMillions) => {
+            this.applyDashboardMillions(lateMillions);
+        });
+        announcementsPromise.then((lateAnnouncements) => {
+            this.applyDashboardAnnouncements(lateAnnouncements);
         });
         if (typeof this.onReady === 'function') {
             this.onReady();
         }
+    }
+
+    // Millions API returns { millions_transactions }; empty paint uses []
+    normalizeMillionsTransactions(millionsData) {
+        if (Array.isArray(millionsData)) return millionsData;
+        if (millionsData && Array.isArray(millionsData.millions_transactions)) {
+            return millionsData.millions_transactions;
+        }
+        return [];
+    }
+
+    // Announcement UI reads .announcement; keep that shape even when the call is late
+    normalizeAnnouncements(announcements) {
+        if (announcements && Array.isArray(announcements.announcement)) return announcements;
+        return { announcement: [] };
+    }
+
+    // Fill millions after the tabs are already visible
+    applyDashboardMillions(millionsData) {
+        if (!this.dashboardContentReady) return;
+        this.millionsTransactions = this.normalizeMillionsTransactions(millionsData);
+        const tabMenu = document.querySelector('.portal-tab-menus');
+        const tabContent = document.querySelector('.portal-tab-content');
+        if (!tabMenu || !tabContent) return;
+        const links = tabMenu.querySelectorAll('.portal-tab-link');
+        const panes = tabContent.querySelectorAll('.portal-tab-pane');
+        links.forEach((link, idx) => {
+            const studentName = link.querySelector('.portal-tab-text-semibold')
+                ? link.querySelector('.portal-tab-text-semibold').textContent
+                : '';
+            if (panes[idx]) {
+                this.renderMillions(panes[idx], { studentDetail: { studentName: studentName } }, this.millionsTransactions);
+            }
+        });
+        this.updateSidebarMillionsCount(this.millionsTransactions, this.getCurrentStudentName());
+    }
+
+    // Fill announcement cards after the tabs are already visible
+    applyDashboardAnnouncements(announcements) {
+        if (!this.dashboardContentReady) return;
+        this.dashboardAnnouncements = this.normalizeAnnouncements(announcements);
+        document.querySelectorAll('.portal-tab-pane').forEach((tabPane) => {
+            this.renderRecentAnnouncements(tabPane, this.dashboardAnnouncements);
+        });
     }
     getCurrentStudentName = () => {
         const currentTab = document.querySelector('.portal-tab-link.w--current');
@@ -1373,18 +1457,22 @@ class Portal {
     renderRecentAnnouncements(tabPane, announcements) {
 
         // update sidebar d)ata count data-announcements of is_read is false 
+        const announcementList = (announcements && Array.isArray(announcements.announcement))
+            ? announcements.announcement
+            : [];
         const sidebarAnnouncementsCount = document.querySelectorAll('[data-announcements="counts"]');
         sidebarAnnouncementsCount.forEach(el => {
-            el.textContent = (announcements.announcement) ? announcements.announcement.filter(ann => !ann.is_read && ann.emailId === this.data.accountEmail).length : 0;
+            el.textContent = announcementList.filter(ann => !ann.is_read && ann.emailId === this.data.accountEmail).length;
             el.parentElement.style.display = 'block';
         });
 
         const announcementDiv = tabPane.querySelector('.recent-announcement-info-div');
         const countDiv = tabPane.querySelector('.recent-announcement-number');
-        const unreadAnnouncements = (announcements.announcement) ? announcements.announcement.filter(ann => !ann.is_read && ann.emailId === this.data.accountEmail) : [];
+        const unreadAnnouncements = announcementList.filter(ann => !ann.is_read && ann.emailId === this.data.accountEmail);
         if (countDiv) countDiv.textContent = unreadAnnouncements.length;
-        announcements = announcements.announcement.filter(a => a.emailId === this.data.accountEmail);
-        const recent = (announcements) ? announcements.slice(0, 2) : [];
+        const familyAnnouncements = announcementList.filter(a => a.emailId === this.data.accountEmail);
+        const recent = familyAnnouncements.slice(0, 2);
+        if (!announcementDiv) return;
         announcementDiv.querySelectorAll('.recent-announcement-info-inner-div, .recent-announcement-info-flex, .dm-sans.recent-announcement-info').forEach(el => el.remove());
 
         recent.forEach(ann => {
@@ -3143,7 +3231,8 @@ class Portal {
         if (!sidebarCountEls) return;
         sidebarCountEls.forEach(el => {
             // Find the entry for the current student
-            const entry = millionsData.find(e => e.studentName === studentName);
+            const rows = Array.isArray(millionsData) ? millionsData : [];
+            const entry = rows.find(e => e.studentName === studentName);
             const millionsCount = entry?.earnAmount || 0;
             el.innerText = `${millionsCount}M`;
             // display block parent element of sidebarCountEl
