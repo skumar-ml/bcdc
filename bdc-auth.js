@@ -6,9 +6,9 @@ staging or production, and attaches Authorization: Bearer <token> on bdcFetch
 calls to protected backend APIs.
 
 Load this script site-wide in Webflow BEFORE feature scripts that call AWS APIs.
-Existing pages already call getMemberstackToken, window.BDC_API, and bdcFetch.
+Existing pages already call getMemberstackToken, window.BDC_API, bdcFetch, and isStaging.
 
-Are there any dependent JS files: No (exposes window.BDCAuth, window.getMemberstackToken, window.bdcFetch, and window.BDC_API)
+Are there any dependent JS files: No (exposes window.BDCAuth, window.getMemberstackToken, window.bdcFetch, window.BDC_API, and window.isStaging)
 */
 (function (global) {
     var STAGING_API = "https://staging.api.bergendebate.com";
@@ -93,9 +93,12 @@ Are there any dependent JS files: No (exposes window.BDCAuth, window.getMemberst
     global.BDC_API = buildApiMap();
     global.getMemberstackToken = getMemberstackToken;
     global.bdcFetch = bdcFetch;
+    // Footer still reads the old Head boolean for the staging disclaimer
+    global.isStaging = isStagingHost();
     global.BDCAuth = {
         getToken: getMemberstackToken,
         bdcFetch: bdcFetch,
         api: global.BDC_API,
+        isStaging: global.isStaging,
     };
 })(typeof window !== "undefined" ? window : this);

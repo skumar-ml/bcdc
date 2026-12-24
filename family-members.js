@@ -1,11 +1,11 @@
 /*
-
 Purpose: Manages the family members list on the member portal - loading, creating, and editing parent/student accounts linked to a member.
 
 Brief Logic: Fetches family members from the API and renders them into a list, opens create/edit modals for parent or student accounts, validates and submits form data to add or update family members, and handles DOB field masking/calendar pickers.
 
-Are there any dependent JS files: No
+Are there any dependent JS files: bdc-auth.js (window.BDC_API, bdcFetch)
 
+Live family page still pastes this logic inline; keep this file identical to that page.
 */
 document.addEventListener("DOMContentLoaded", async () => {
   const FAMILY_MEMBERS_API_BASE = window.BDC_API.member;
@@ -421,35 +421,42 @@ document.addEventListener("DOMContentLoaded", async () => {
   };
 
   const loadFamilyMembers = async (webflowMemberId) => {
-    const response = await bdcFetch(
-      `${FAMILY_MEMBERS_API_BASE}getFamilyMembers/${webflowMemberId}`,
-    );
+    const spinner = document.getElementById("half-circle-spinner");
+    if (spinner) spinner.style.display = "block";
 
-    if (!response.ok) {
-      throw new Error("Failed to fetch family members");
+    try {
+      const response = await bdcFetch(
+        `${FAMILY_MEMBERS_API_BASE}getFamilyMembers/${webflowMemberId}`,
+      );
+
+      if (!response.ok) {
+        throw new Error("Failed to fetch family members");
+      }
+
+      const data = await response.json();
+      const members = Array.isArray(data?.members) ? data.members : [];
+      window.familyMembersList = members;
+
+      log("Family members stored in window.familyMembersList", members);
+
+      container.innerHTML = "";
+
+      if (!members.length) {
+        const emptyEl = document.createElement("p");
+        emptyEl.className = "dm-sans";
+        emptyEl.textContent = "No family members found.";
+        container.appendChild(emptyEl);
+        return;
+      }
+
+      const fragment = document.createDocumentFragment();
+      members.forEach((member) => {
+        fragment.appendChild(renderMemberRow(member));
+      });
+      container.appendChild(fragment);
+    } finally {
+      if (spinner) spinner.style.display = "none";
     }
-
-    const data = await response.json();
-    const members = Array.isArray(data?.members) ? data.members : [];
-    window.familyMembersList = members;
-
-    log("Family members stored in window.familyMembersList", members);
-
-    container.innerHTML = "";
-
-    if (!members.length) {
-      const emptyEl = document.createElement("p");
-      emptyEl.className = "dm-sans";
-      emptyEl.textContent = "No family members found.";
-      container.appendChild(emptyEl);
-      return;
-    }
-
-    const fragment = document.createDocumentFragment();
-    members.forEach((member) => {
-      fragment.appendChild(renderMemberRow(member));
-    });
-    container.appendChild(fragment);
   };
 
   const buildParentPayload = (memberId, form) => ({
@@ -577,6 +584,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     first_name: "First name",
     last_name: "Last name",
     email: "Email",
+    dob: "DOB",
   };
 
   // Email Validation
@@ -584,9 +592,46 @@ document.addEventListener("DOMContentLoaded", async () => {
     return /^[^\s@]+@[^\s@]+\.[a-zA-Z]{2,}$/.test(email);
   }
 
+  // DOB Validation (MM-DD-YYYY) — same rules as portal_new_ui.js
+  const validateDob = (dobTextVal, { required = false } = {}) => {
+    if (!dobTextVal) {
+      return required ? "DOB is required (MM-DD-YYYY)" : null;
+    }
+
+    const match = dobTextVal.match(/^(\d{2})-(\d{2})-(\d{4})$/);
+    if (!match) {
+      return "Invalid DOB format (MM-DD-YYYY)";
+    }
+
+    const mm = Number(match[1]);
+    const dd = Number(match[2]);
+    const yyyy = Number(match[3]);
+
+    if (mm < 1 || mm > 12) {
+      return "Invalid month";
+    }
+
+    const daysInMonth = new Date(yyyy, mm, 0).getDate();
+    if (dd < 1 || dd > daysInMonth) {
+      return "Invalid day for month";
+    }
+
+    const parsed = new Date(yyyy, mm - 1, dd);
+    parsed.setHours(0, 0, 0, 0);
+
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+
+    if (parsed >= today) {
+      return "DOB cannot be today's or future date";
+    }
+
+    return null;
+  };
+
   const validateRequiredFields = (formRoot, requiredFields) => {
     const missing = requiredFields.filter(
-      (field) => !getFormValue(field, formRoot),
+      (field) => field !== "dob" && !getFormValue(field, formRoot),
     );
 
     if (!missing.length) return null;
@@ -606,6 +651,13 @@ document.addEventListener("DOMContentLoaded", async () => {
     const email = getFormValue("email", formRoot);
     if (email && !isValidEmail(email)) {
       return "Please enter a valid email address.";
+    }
+
+    const dobRequired = requiredFields.includes("dob");
+    const dobValue = getFormValue("dob", formRoot);
+    if (dobRequired || dobValue) {
+      const dobError = validateDob(dobValue, { required: dobRequired });
+      if (dobError) return dobError;
     }
 
     return null;
@@ -930,7 +982,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
     try {
       const response = await bdcFetch(
-        `${FAMILY_MEMBERS_API_BASE}/addFamilyMember`,
+        `${FAMILY_MEMBERS_API_BASE}addFamilyMember`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -1017,7 +1069,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
     try {
       const response = await bdcFetch(
-        `${FAMILY_MEMBERS_API_BASE}/createAccount`,
+        `${FAMILY_MEMBERS_API_BASE}createAccount`,
         {
           method: "POST",
           headers: { "Content-Type": "application/x-www-form-urlencoded" },
@@ -1089,7 +1141,7 @@ document.addEventListener("DOMContentLoaded", async () => {
         createStudentMemberBtn,
         formRoot,
         buildStudentPayload,
-        ["first_name", "last_name"],
+        ["first_name", "last_name", "dob"],
       );
     });
   }
@@ -1119,7 +1171,7 @@ document.addEventListener("DOMContentLoaded", async () => {
         updateStudentMemberBtn,
         formRoot,
         buildStudentUpdatePayload,
-        ["first_name", "last_name"],
+        ["first_name", "last_name", "dob"],
       );
     });
   }
