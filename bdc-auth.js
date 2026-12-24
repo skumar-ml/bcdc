@@ -1,0 +1,101 @@
+/*
+Purpose: Shared Memberstack auth helpers for BCDC Webflow scripts.
+
+Brief Logic: Reads the Memberstack `__ms` session cookie, sets window.BDC_API for
+staging or production, and attaches Authorization: Bearer <token> on bdcFetch
+calls to protected backend APIs.
+
+Load this script site-wide in Webflow BEFORE feature scripts that call AWS APIs.
+Existing pages already call getMemberstackToken, window.BDC_API, and bdcFetch.
+
+Are there any dependent JS files: No (exposes window.BDCAuth, window.getMemberstackToken, window.bdcFetch, and window.BDC_API)
+*/
+(function (global) {
+    var STAGING_API = "https://staging.api.bergendebate.com";
+    var PROD_API = "https://api.bergendebate.com";
+
+    /**
+     * Staging Webflow hosts use the staging API. Production stays on api.bergendebate.com.
+     * @returns {boolean}
+     */
+    function isStagingHost() {
+        var host = (global.location && global.location.hostname) || "";
+        return host.indexOf("staging") !== -1 || host.indexOf("webflow.io") !== -1;
+    }
+
+    /**
+     * Build the same BDC_API map Webflow Head code currently pastes on every page.
+     * @returns {Object}
+     */
+    function buildApiMap() {
+        var apiHost = isStagingHost() ? STAGING_API : PROD_API;
+        return {
+            member: apiHost + "/member/",
+            paymentCheckout: apiHost + "/payment/",
+            class: apiHost + "/class/",
+            communication: apiHost + "/communication/",
+            referral: apiHost + "/referral/",
+            reporting: apiHost + "/reporting/",
+            scheduler: apiHost + "/scheduler/",
+        };
+    }
+
+    /**
+     * Read the Memberstack 1.0 session JWT from the __ms cookie.
+     * Returns null when the member is logged out, matching the current Webflow helper.
+     * @returns {string|null}
+     */
+    function getMemberstackToken() {
+        var cookie = (global.document && global.document.cookie) || "";
+        var match = cookie.match(/(?:^|;\s*)__ms=([^;]+)/);
+        return match ? decodeURIComponent(match[1]) : null;
+    }
+
+    /**
+     * Copy caller headers into a plain object so Authorization can be added.
+     * @param {HeadersInit|undefined} headers
+     * @returns {Object}
+     */
+    function copyHeaders(headers) {
+        var out = {};
+        if (!headers) return out;
+        // Headers.forEach works even when instanceof fails across script realms
+        if (typeof headers.forEach === "function") {
+            headers.forEach(function (value, key) {
+                out[key] = value;
+            });
+            return out;
+        }
+        var keys = Object.keys(headers);
+        for (var i = 0; i < keys.length; i++) {
+            out[keys[i]] = headers[keys[i]];
+        }
+        return out;
+    }
+
+    /**
+     * fetch() wrapper that sends the Memberstack bearer token when a session exists.
+     * Logged-out pages still call public endpoints, so a missing token does not throw.
+     * @param {RequestInfo|URL} url
+     * @param {RequestInit} [options]
+     * @returns {Promise<Response>}
+     */
+    async function bdcFetch(url, options) {
+        var opts = Object.assign({}, options || {});
+        var headers = copyHeaders(opts.headers);
+        var token = getMemberstackToken();
+        // Keep public catalog/signup calls working when nobody is logged in
+        if (token) headers.Authorization = "Bearer " + token;
+        opts.headers = headers;
+        return fetch(url, opts);
+    }
+
+    global.BDC_API = buildApiMap();
+    global.getMemberstackToken = getMemberstackToken;
+    global.bdcFetch = bdcFetch;
+    global.BDCAuth = {
+        getToken: getMemberstackToken,
+        bdcFetch: bdcFetch,
+        api: global.BDC_API,
+    };
+})(typeof window !== "undefined" ? window : this);
