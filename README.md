@@ -20,7 +20,7 @@ Publish only the root `.js` / `.css` files Webflow loads. Leave `archive/`, `REA
 - `abandoned-cart-modal.js` – Client-side modal logic that detects stale checkout data and nudges members to recover their cart.
 - `announcement.js` – Handles announcement display and management within the portal interface.
 - `bdc-programs-checkout.css` – Styling for BCDC program checkout pages and components.
-- `brief-checkout.js` – Checkout flow for briefs that fetches topic details, handles previews, and processes payments.
+- `brief-checkout.js` – Checkout flow for briefs that fetches topic details, handles previews, and processes payments. Also boots `/briefs-checkout` and the login modal.
 - `briefs.js` – Public `/briefs` catalog that loads topic cards and PDF previews. Replaces the old Webflow inline Briefs script.
 - `check-member.js` – Lightweight membership verifier that hits the checkMemberExist API and fills status fields.
 - `checkout_summer_bundle.js` – Full checkout experience for summer bundle programs with session selection, location filtering, and Stripe payment integration.

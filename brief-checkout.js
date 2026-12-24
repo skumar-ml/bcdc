@@ -2,9 +2,9 @@
 
 Purpose: Manages the briefs checkout flow that allows users to select briefs, preview PDFs, choose between full and light versions, and process payments through Stripe.
 
-Brief Logic: Fetches available briefs from API, renders brief cards with version selection (full/light), handles preview modal for PDFs, tracks selected briefs and calculates totals, and processes payment through checkout API with credit card payment method.
+Brief Logic: Fetches available briefs from API, renders brief cards with version selection (full/light), handles preview modal for PDFs, tracks selected briefs and calculates totals, and processes payment through checkout API with credit card payment method. On /briefs-checkout it also opens the login modal and starts checkout for a logged-in member.
 
-Are there any dependent JS files: Yes, Utils.js
+Are there any dependent JS files: Yes, Utils.js and bdc-auth.js
 
 Utils.js provides common functionality for modal management, credit data fetching, and API calls.
 
@@ -569,4 +569,86 @@ class BriefsCheckout {
         breadCrumbList.forEach(element => element.classList.remove('active'))
         document.getElementById(activeId).classList.add('active')
     }
+}
+
+function readBriefsCheckoutMember() {
+    try {
+        const raw = localStorage.getItem("memberstack");
+        const data = raw ? JSON.parse(raw) : null;
+        const info = data && data.information ? data.information : null;
+        if (!info || !info.id) return null;
+        return {
+            memberId: info.id,
+            accountEmail: data.email || ""
+        };
+    } catch (e) {
+        return null;
+    }
+}
+
+// Logged-out visitors still need the yellow CTA to open the login modal
+function setupLoginModalEvents() {
+    const loginButtons = document.querySelectorAll('.yellow-cta-link');
+    const loginModal = document.getElementById('login-modal');
+    const closeModalBtn = document.getElementById('modal-close');
+    const modalBg = document.getElementById('login-modal-bg');
+    const signupBtnLink = document.getElementById('signup-btn-link');
+
+    function showLoginModal() {
+        loginModal?.classList.add('show');
+    }
+
+    function closeLoginModal() {
+        loginModal?.classList.remove('show');
+    }
+
+    loginButtons.forEach(button => {
+        button.addEventListener('click', function (e) {
+            e.preventDefault();
+            showLoginModal();
+        });
+    });
+
+    closeModalBtn?.addEventListener('click', function (e) {
+        e.preventDefault();
+        closeLoginModal();
+    });
+
+    modalBg?.addEventListener('click', closeLoginModal);
+
+    signupBtnLink?.addEventListener('click', function (e) {
+        e.preventDefault();
+        closeLoginModal();
+    });
+}
+
+function bootBriefsCheckout() {
+    // Other pages do not have this checkout block
+    if (!document.querySelector('[data-briefs-checkout="select-briefs"]')) return;
+
+    setupLoginModalEvents();
+
+    const member = readBriefsCheckoutMember();
+    if (!member) return;
+
+    if (!window.BDC_API || !window.BDC_API.class) {
+        console.error("brief-checkout.js needs window.BDC_API.class from bdc-auth.js");
+        return;
+    }
+
+    new BriefsCheckout({
+        memberId: member.memberId,
+        accountEmail: member.accountEmail,
+        apiBaseURL: window.BDC_API.class
+    });
+
+    if (window.Utils && typeof Utils.handleBergenCreditsModal === "function") {
+        Utils.handleBergenCreditsModal(member.memberId);
+    }
+}
+
+if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", bootBriefsCheckout);
+} else {
+    bootBriefsCheckout();
 }
