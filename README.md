@@ -3,6 +3,7 @@
 This folder contains utility scripts used by BCDC, including checkout customizations, abandoned cart modals, portal management, class listings, and reward system integrations.
 
 ## Used File and Description
+- `bdc-auth.js` – Shared Memberstack auth helpers (`getMemberstackToken`, `window.BDC_API`, `bdcFetch`) that attach `Authorization: Bearer <token>` to protected AWS API calls. Load this first in the Webflow site-wide Head.
 - `abandoned-cart-modal.js` – Client-side modal logic that detects stale checkout data and nudges members to recover their cart.
 - `announcement.js` – Handles announcement display and management within the portal interface.
 - `bdc-programs-checkout.css` – Styling for BCDC program checkout pages and components.
