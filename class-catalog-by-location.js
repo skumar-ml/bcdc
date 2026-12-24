@@ -4,9 +4,30 @@ Purpose: Renders the per-location class catalog on program location pages (Fort 
 
 Brief Logic: Reads the target location's ID from window.CATALOG_LOCATION_ID (set per-page before this script loads), activates the first schedule tab, shows the site spinner while getClassDetails loads, clones the static catalog card template in each grades tab (5–8 vs 9+), fills in times/labels/register links, and wires up the syllabus modal. Separately fetches getSummerOffering for the same location and clones the summer catalog card template once per program. Also wires up the collapsible .location-header-dropdown-wapper toggle for the location detail grid.
 
-Are there any dependent JS files: No — expects getMemberstackToken/window.BDC_API/bdcFetch from Webflow's site-wide Head code, and window.CATALOG_LOCATION_ID to be set by a small inline script on each location page before this file loads.
+Are there any dependent JS files: Loads lazy-load-video for the location page player. Expects getMemberstackToken/window.BDC_API/bdcFetch from Webflow's site-wide Head code, and window.CATALOG_LOCATION_ID to be set by a small inline script on each location page before this file loads.
 
 */
+
+// Location pages used to load the video player from a Webflow embed.
+// Inject the same stylesheet and lazy-load-video script from this file.
+(function loadLocationPageVideoPlayer() {
+  if (!document.getElementById("bdc-plyr-style")) {
+    const style = document.createElement("style");
+    style.id = "bdc-plyr-style";
+    style.textContent = ":root{--plyr-color-main:var(--colors--player-color)}.plyr{border-radius:8px!important}";
+    document.head.appendChild(style);
+  }
+
+  if (document.querySelector('script[src*="lazy-load-video"]')) {
+    return;
+  }
+
+  const script = document.createElement("script");
+  script.src = "https://cdn.jsdelivr.net/npm/lazy-load-video@latest/dist/custom-video.js";
+  script.async = true;
+  document.head.appendChild(script);
+})();
+
 (function classCatalogByLocationRenderer() {
   const API_BASE_URL = window.BDC_API.class;
   const LOCATION_ID = window.CATALOG_LOCATION_ID;
