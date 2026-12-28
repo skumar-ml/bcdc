@@ -42,6 +42,7 @@ Publish only the root `.js` / `.css` files Webflow loads. Leave `archive/`, `REA
 - `portal_admin_peek.js` – Admin peek helper that lets an allowlisted staff member open a member portal without that member's login.
 - `portal_dashboard_boot.js` – Starts the dashboard Portal after peek or Memberstack login. Safe on other portal pages because those pages do not load Portal.
 - `portal_new_ui.js` – Primary BCDC portal experience that aggregates forms, invoices, briefs, class details, and supplementary data with modern UI.
+- `portal.js` – Legacy Members Template script that defines `ApiClient`, `portalForm`, and `PortalTabs`. Restored from `e33e365` because that template still loads this filename.
 - `portal_staging.js` – Staging version of the portal for testing new features and updates.
 - `portal_upsell_program.js` – Supplementary program carousel/slider that fetches offerings, handles payments, and updates student pricing.
 - `portal-briefs.js` – Portal component for managing brief downloads, previews, and subscription upsells from API data.
