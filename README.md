@@ -6,9 +6,19 @@ Keep one file per page job. Checkout, dashboard, attendance, and family members 
 
 ## CDN layout
 
-Production files will be served from `https://cdn.bergendebate.com/<file>` after the S3/CloudFront deploy. Until that cutover, Webflow still pins jsDelivr commit URLs.
+Production files are served from `https://cdn.bergendebate.com/<file>` after the S3/CloudFront deploy. Until Webflow is switched, the live site still pins jsDelivr commit URLs.
 
-Publish only the root `.js` / `.css` files Webflow loads. Leave `archive/`, `README.md`, and `recommended_levels_selftest.js` out of the bucket. `aws s3 sync --delete` will 403 any live Webflow filename that is missing from this branch.
+Publish only the root `.js` / `.css` / image files Webflow loads. Leave `archive/`, `README.md`, and `*_selftest.js` out of the bucket. A live Webflow filename that is missing from this branch will 403 on the CDN.
+
+## Deploy
+
+Copy `.deploy.env.example` to `.deploy.env`. Production upload:
+
+```bash
+./deploy.sh --prod
+```
+
+That syncs the root assets, then invalidates CloudFront. Staging CDN is not created yet.
 
 ## Used File and Description
 - `bdc-auth.js` – Shared Memberstack auth helpers (`getMemberstackToken`, `window.BDC_API`, `bdcFetch`, `isStaging`) that attach `Authorization: Bearer <token>` to protected AWS API calls. Load this first in the Webflow site-wide Head.
