@@ -274,14 +274,8 @@ Are there any dependent JS files: No (exposes window.BDCAuth, window.getMemberst
             // Runs from <head>, before the checkout bundle at the end of the page
             requestProfiles(memberId);
         } else if (PREFETCH_PATH.test(path) && !cached) {
-            var prefetch = function () {
-                global.setTimeout(function () {
-                    if (signedInMemberId() === memberId) requestProfiles(memberId);
-                }, 1000);
-            };
-            // Wait for load so this page's own API calls go first
-            if (global.document.readyState === "complete") prefetch();
-            else global.addEventListener("load", prefetch);
+            // Start now so a Register click is less likely to beat the student list
+            requestProfiles(memberId);
         }
     }
 
@@ -303,6 +297,14 @@ Are there any dependent JS files: No (exposes window.BDCAuth, window.getMemberst
         global.document.addEventListener("click", function (event) {
             var target = event.target;
             if (target && target.closest && target.closest('a[href*="/ms/logout"]')) clearProfiles();
+        }, true);
+        // Register leaves the catalog immediately, so start the list on press
+        global.document.addEventListener("pointerdown", function (event) {
+            var target = event.target;
+            var link = target && target.closest && target.closest("a[href]");
+            if (!link || !/\/(summer|programs)\//.test(link.getAttribute("href") || "")) return;
+            var memberId = signedInMemberId();
+            if (memberId) requestProfiles(memberId);
         }, true);
         startProfilesForPage();
     } catch (e) {

@@ -70,9 +70,11 @@ function open(url, o = {}) {
   check("result is cached without the token", p.session.getItem(KEY) && !p.session.getItem(KEY).includes(jwt("m1").split(".")[1]));
 
   p = open("/portal/dashboard");
-  check("dashboard prefetch is deferred", p.calls.length === 0);
   await tick(20);
   check("dashboard prefetches", p.calls.length === 1 && !!p.session.getItem(KEY));
+  p = open("/summer-overview");
+  await tick(20);
+  check("summer overview prefetches", p.calls.length === 1 && !!p.session.getItem(KEY));
   p = open("/classes-overview", { session: p.session });
   await tick(20);
   check("fresh cache skips another prefetch", p.calls.length === 0);
@@ -136,8 +138,15 @@ function open(url, o = {}) {
   check("failed request rejects and is not cached", failed && !p.session.getItem(KEY));
 
   const summer = read("checkout_summer_bundle.js");
+  const sessionFetch = summer.indexOf("fetchData('getSummerSessionDetails/");
   check("summer starts profiles before awaiting sessions",
-    summer.indexOf("this.loadCheckoutStudentProfiles().catch") < summer.indexOf("await this.fetchData('getSummerSessionDetails/"));
+    summer.indexOf("this.loadCheckoutStudentProfiles().catch") < sessionFetch);
+  check("summer paints the student picker before waiting on sessions",
+    summer.indexOf("await $this.renderCheckoutStudentProfileCards()") < sessionFetch);
+  check("summer hides the student-page loader when the picker is ready",
+    summer.indexOf("spinner.style.display = 'none'") < sessionFetch);
+  check("next waits for catalog price",
+    summer.includes("await $this._summerCatalogReady"));
   check("semester pre-registration bypasses the cache",
     read("class_details_stripe_bundle.js").includes("auth.loadCheckoutProfiles && !this.$isBundlePreRegistration"));
 
