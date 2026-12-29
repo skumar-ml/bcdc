@@ -673,6 +673,7 @@ class CheckOutWebflow {
 			}
 
 			this._checkoutStudentProfiles = profiles;
+			this._markRestoredFamilyStudent();
 
 			var countEl = scopeRoot.querySelector('.saved-student-count') || document.querySelector('.saved-student-count');
 			if (countEl) {
@@ -1101,6 +1102,41 @@ class CheckOutWebflow {
 		currentEl.parentNode.replaceChild(clone, currentEl);
 		clone.style.display = 'flex';
 	}
+	_savedCheckoutStudentProfiles() {
+		if (Array.isArray(this._checkoutStudentProfiles) && this._checkoutStudentProfiles.length) {
+			return this._checkoutStudentProfiles;
+		}
+		var selectBox = document.getElementById('existing-students');
+		if (selectBox && Array.isArray(selectBox._filterData)) {
+			return selectBox._filterData;
+		}
+		return [];
+	}
+	_studentEmailMatchesSavedProfile(email) {
+		var want = String(email || '').trim().toLowerCase();
+		if (!want) return false;
+		return this._savedCheckoutStudentProfiles().some(function (profile) {
+			return String((profile && (profile.studentEmail || profile.email)) || '').trim().toLowerCase() === want;
+		});
+	}
+	_markRestoredFamilyStudent() {
+		var emailEl = document.getElementById('Student-Email');
+		if (!emailEl || !this._studentEmailMatchesSavedProfile(emailEl.value)) {
+			return;
+		}
+		// Page-load restore can refill a student already in the family with prevStudent=No.
+		this._editingExistingStudent = true;
+		var prevStudent = document.getElementById('prevStudent-2');
+		if (prevStudent) prevStudent.value = 'Yes';
+	}
+	_studentFormMissingRequired() {
+		var ids = ['Student-First-Name', 'Student-Last-Name', 'Student-Email', 'Student-Grade', 'Student-School', 'Student-Gender', 'prevStudent-2'];
+		for (var i = 0; i < ids.length; i++) {
+			var el = document.getElementById(ids[i]);
+			if (!el || String(el.value || '').trim() === '') return true;
+		}
+		return false;
+	}
 	// prevStudent must be Yes when editing a saved profile, or same-family email 400s.
 	_resolvePrevStudentValue() {
 		var prevStudent = document.getElementById('prevStudent-2');
@@ -1114,6 +1150,13 @@ class CheckOutWebflow {
 		var heading = document.getElementById('form-heading');
 		var headingText = heading && heading.textContent ? heading.textContent.trim() : '';
 		if (/edit student profile/i.test(headingText)) {
+			if (prevStudent) prevStudent.value = 'Yes';
+			return 'Yes';
+		}
+		var emailEl = document.getElementById('Student-Email');
+		// Restored checkout of a student already in the family still looks like a new student.
+		if (this._studentEmailMatchesSavedProfile(emailEl && emailEl.value)) {
+			this._editingExistingStudent = true;
 			if (prevStudent) prevStudent.value = 'Yes';
 			return 'Yes';
 		}
@@ -1156,6 +1199,11 @@ class CheckOutWebflow {
 		var studentSchool = document.getElementById('Student-School');
 		var studentGender = document.getElementById('Student-Gender');
 		var prevStudentValue = this._resolvePrevStudentValue();
+		// Empty Create New Student must not hit checkoutUrlForSummer.
+		if (this._studentFormMissingRequired()) {
+			this.showWarningMessage('Please fill in the student details before continuing.');
+			return Promise.resolve(false);
+		}
 		var requestAchAmount = this.getCheckoutRequestAmount();
 		// Core card cents come from Mongo cardPrice, not a second (ACH+0.30)/0.971 pass.
 		var requestCardAmount = this._cardDollarsFromAchTotal(requestAchAmount, 1);
@@ -1680,9 +1728,12 @@ class CheckOutWebflow {
 			// Saved-profile selection always counts as a returning student
 			if (old_student) {
 				prevStudent.value = "Yes";
+				this._editingExistingStudent = true;
 			} else if (paymentData.prevStudent) {
 				prevStudent.value = paymentData.prevStudent;
 			}
+			// Restored first-time checkout still has prevStudent=No after that student was created.
+			this._resolvePrevStudentValue();
 		}
 	}
 	// Handles click events for different payment options (ACH, card, pay later)
@@ -2022,6 +2073,8 @@ class CheckOutWebflow {
 			if (paymentData.prevStudent) {
 				prevStudent.value = paymentData.prevStudent;
 			}
+			// Back from Stripe can restore a family student with prevStudent=No.
+			this._resolvePrevStudentValue();
 			// Guard against partial local storage where user never completed session/location step.
 			var restoredUpdateData = paymentData.updateData || {};
 			if (restoredUpdateData.locationId == 1) {

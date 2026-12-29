@@ -114,6 +114,13 @@ class SummerOverview {
 
   // ---- API ---------------------------------------------------------------
   async fetchData(endpoint) {
+    if (endpoint === 'getSummerOffering' && window.BDCAuth && window.BDCAuth.summerOfferingPromise) {
+      try {
+        return await window.BDCAuth.summerOfferingPromise;
+      } catch (e) {
+        window.BDCAuth.summerOfferingPromise = null;
+      }
+    }
     const doFetch = (typeof bdcFetch === 'function') ? bdcFetch : fetch;
     const response = await doFetch(`${this.baseUrl}${endpoint}`);
     if (!response.ok) throw new Error('Network response was not ok');
@@ -494,12 +501,16 @@ class SummerOverview {
       : [];
     if (templates.length === 0) {
       console.error('No .class-detail-wrapper template found on the summer overview page.');
+      revealSummerOverviewCatalog();
       return;
     }
 
     const templateRow = templates[0].closest('.w-dyn-item') || templates[0];
     const container = templateRow.parentElement;
-    if (!container) return;
+    if (!container) {
+      revealSummerOverviewCatalog();
+      return;
+    }
 
     try {
       this.showLoader();
@@ -532,15 +543,33 @@ class SummerOverview {
       console.error('Failed to render summer overview:', error);
     } finally {
       this.hideLoader();
+      revealSummerOverviewCatalog();
     }
   }
 }
+
+function installSummerOverviewGuard() {
+  if (document.getElementById('bdc-summer-overview-guard')) return;
+  const style = document.createElement('style');
+  style.id = 'bdc-summer-overview-guard';
+  // Footer script can still beat a slow first paint; keep the CMS card hidden.
+  style.textContent = '.section-classes-overview_class-details-new .class-detail-wrapper{display:none !important;}';
+  (document.head || document.documentElement).appendChild(style);
+}
+
+function revealSummerOverviewCatalog() {
+  const guard = document.getElementById('bdc-summer-overview-guard');
+  if (guard && guard.parentNode) guard.parentNode.removeChild(guard);
+}
+
+installSummerOverviewGuard();
 
 (function startSummerOverview() {
   const boot = () => {
     const apiBaseUrl = window.BDC_API && window.BDC_API.class;
     if (!apiBaseUrl) {
       console.error('window.BDC_API.class is required before summer-overview.js');
+      revealSummerOverviewCatalog();
       return;
     }
     new SummerOverview(apiBaseUrl).render();

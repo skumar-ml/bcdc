@@ -327,6 +327,8 @@ class parentLogin {
 class classDetailsStripe extends parentLogin {
   $suppPro = [];
   $isPrevStudent = false;
+  // True after the parent picks a saved student, or restore refills one already in the family.
+  _editingExistingStudent = false;
   $selectedProgram = [];
   $oldSelectedProgram = [];
   $coreData = [];
@@ -476,8 +478,6 @@ class classDetailsStripe extends parentLogin {
     if (isBundle == "Pre-Registration-Info" || isBundle == "Bundle-Purchase") {
       bdcSetDisplayAll(document.querySelectorAll(".create-student-container"), "none");
     }
-    // State resolved — drop the loader/guard so the chosen block can render.
-    bdcResolveCheckoutGuard();
     if (isBundle == "Bundle-Purchase") {
       this.updateDepositePriceForBundle()
       const checkout_student_container = document.getElementById("checkout_student_container");
@@ -491,10 +491,14 @@ class classDetailsStripe extends parentLogin {
       }
     }
     this.updateOldStudentList();
-    // Fetch saved student profiles for the choose-student-card UI and wire
-    // up the "create new student" card.
-    this.renderCheckoutStudentProfileCards();
-    this._bindCreateStudentContainerClick();
+    try {
+      // Keep the first loader up until the saved-student list is actually painted.
+      await this.renderCheckoutStudentProfileCards();
+      this._bindCreateStudentContainerClick();
+    } finally {
+      // State resolved — drop the loader/guard so the chosen block can render.
+      bdcResolveCheckoutGuard();
+    }
     return isBundle;
   }
   // Creating main dom for location
@@ -836,7 +840,12 @@ class classDetailsStripe extends parentLogin {
   }
   // Setup back button for stripe back button and browser back button
   setUpBackButtonTab() {
-    this.spinner.style.display = "block";
+    // Abandoned-cart resume already painted the student list; do not cover it again.
+    var chooseStudentCard = document.getElementById("choose-student-card");
+    var listAlreadyVisible = chooseStudentCard && chooseStudentCard.style.display !== "none" && !document.getElementById("bdc-checkout-guard");
+    if (!listAlreadyVisible && this.spinner) {
+      this.spinner.style.display = "block";
+    }
     var query = window.location.search;
     var urlPar = new URLSearchParams(query);
     var returnType = urlPar.get("returnType");
@@ -919,6 +928,8 @@ class classDetailsStripe extends parentLogin {
       } else {
         prevStudent.value = "No";
       }
+      // Back from Stripe can restore a family student with prevStudent=No.
+      this._resolvePrevStudentValue();
 
       // match studentEmail with allBundlePrograms studentEmail and assign match bundle program as a selectedBundleProgram 
       if (this.$allBundlePrograms.length > 0) {
@@ -1017,7 +1028,9 @@ class classDetailsStripe extends parentLogin {
         window.history.replaceState({}, "", newUrl);
       }
 
-      if (returnType === "back" || ((event.persisted || isHistoryNav) && hasBrowserBackMarker)) {
+      // First load of ?returnType=back is already restored by renderCheckoutData.
+      var isRestoreNav = !!(event.persisted || isHistoryNav);
+      if (isRestoreNav && (returnType === "back" || hasBrowserBackMarker)) {
         setTimeout(function () {
           $this.setUpBackButtonTab();
           $this.resetSubmitClassButtons();
@@ -1061,7 +1074,6 @@ class classDetailsStripe extends parentLogin {
     var studentGrade = document.getElementById("Student-Grade");
     var studentSchool = document.getElementById("Student-School");
     var studentGender = document.getElementById("Student-Gender");
-    var prevStudent = document.getElementById("prevStudent");
     var studentName = document.getElementById("studentName");
     //save data in local storage
     var data = {
@@ -1071,7 +1083,7 @@ class classDetailsStripe extends parentLogin {
       grade: studentGrade.value,
       school: studentSchool.value,
       gender: studentGender.value,
-      prevStudent: prevStudent.value,
+      prevStudent: this._resolvePrevStudentValue(),
     };
     this.checkOldStudent(
       studentEmail.value,
@@ -1335,8 +1347,11 @@ class classDetailsStripe extends parentLogin {
       }
       if (old_student) {
         prevStudent.value = "Yes";
+        this._editingExistingStudent = true;
       } else {
         prevStudent.value = paymentData.prevStudent;
+        // Restored first-time checkout still has prevStudent=No after that student was created.
+        this._resolvePrevStudentValue();
       }
     }
   }
@@ -1930,10 +1945,59 @@ class classDetailsStripe extends parentLogin {
     }
     warningEl.style.display = "none";
   }
+  _savedCheckoutStudentProfiles() {
+    if (Array.isArray(this._checkoutStudentProfiles) && this._checkoutStudentProfiles.length) {
+      return this._checkoutStudentProfiles;
+    }
+    var selectBox = document.getElementById("existing-students");
+    if (selectBox && Array.isArray(selectBox._filterData)) {
+      return selectBox._filterData;
+    }
+    return [];
+  }
+  _studentEmailMatchesSavedProfile(email) {
+    var want = String(email || "").trim().toLowerCase();
+    if (!want) return false;
+    return this._savedCheckoutStudentProfiles().some(function (profile) {
+      return String((profile && (profile.studentEmail || profile.email)) || "").trim().toLowerCase() === want;
+    });
+  }
+  _markRestoredFamilyStudent() {
+    var emailEl = document.getElementById("Student-Email");
+    if (!emailEl || !this._studentEmailMatchesSavedProfile(emailEl.value)) {
+      return;
+    }
+    // Page-load restore can refill a student already in the family with prevStudent=No.
+    this._editingExistingStudent = true;
+    var prevStudent = document.getElementById("prevStudent");
+    if (prevStudent) prevStudent.value = "Yes";
+  }
+  // prevStudent must be Yes when the email already belongs to this family, or createCheckoutId 400s.
+  _resolvePrevStudentValue() {
+    var prevStudent = document.getElementById("prevStudent");
+    var raw = prevStudent && prevStudent.value != null ? String(prevStudent.value).trim() : "";
+    var emailEl = document.getElementById("Student-Email");
+    var heading = document.getElementById("form-heading");
+    var headingText = heading && heading.textContent ? heading.textContent.trim() : "";
+    if (this._editingExistingStudent || /edit student profile/i.test(headingText) || this._studentEmailMatchesSavedProfile(emailEl && emailEl.value)) {
+      this._editingExistingStudent = true;
+      if (prevStudent) prevStudent.value = "Yes";
+      return "Yes";
+    }
+    return raw;
+  }
+  _studentFormMissingRequired() {
+    var ids = ["Student-First-Name", "Student-Last-Name", "Student-Email", "Student-Grade", "Student-School", "Student-Gender", "prevStudent"];
+    for (var i = 0; i < ids.length; i++) {
+      var el = document.getElementById(ids[i]);
+      if (!el || String(el.value || "").trim() === "") return true;
+    }
+    return false;
+  }
   // Add student data before checkout url created in database.
   // Returns a Promise<boolean> resolving true only when createCheckoutId
   // succeeds, so callers can block navigation to the next step until it settles.
-  AddStudentData() {
+  async AddStudentData() {
     this.hideWarningMessage();
     var studentFirstName = document.getElementById("Student-First-Name");
     var studentLastName = document.getElementById("Student-Last-Name");
@@ -1941,7 +2005,6 @@ class classDetailsStripe extends parentLogin {
     var studentGrade = document.getElementById("Student-Grade");
     var studentSchool = document.getElementById("Student-School");
     var studentGender = document.getElementById("Student-Gender");
-    var prevStudent = document.getElementById("prevStudent");
 
     //Utm Source
     let localUtmSource = localStorage.getItem("utm_source");
@@ -1950,6 +2013,30 @@ class classDetailsStripe extends parentLogin {
     register_btn_card.forEach((e) => {
       e.innerHTML = "Processing...";
     });
+    var resetRegisterButtons = function () {
+      register_btn_card.forEach((e) => {
+        if (e.classList.contains("option_b_card")) {
+          e.innerHTML = "Register via Credit Card (Has Fee)";
+        } else if (e.classList.contains("option_b_bt")) {
+          e.innerHTML = "Register via Bank Transfer";
+        } else {
+          e.innerHTML = "Register";
+        }
+      });
+    };
+    try {
+      var profiles = await this.loadCheckoutStudentProfiles();
+      if (Array.isArray(profiles) && profiles.length) {
+        this._checkoutStudentProfiles = profiles;
+      }
+    } catch (e) {}
+    var prevStudentValue = this._resolvePrevStudentValue();
+    // Empty Create New Student must not hit createCheckoutId.
+    if (this._studentFormMissingRequired()) {
+      this.showWarningMessage("Please fill in the student details before continuing.");
+      resetRegisterButtons();
+      return false;
+    }
     //var cancelUrl = new URL("https://www.nsdebatecamp.com"+window.location.pathname);
     var cancelUrl = new URL(window.location.href);
     //console.log(window.location.href)
@@ -1963,7 +2050,7 @@ class classDetailsStripe extends parentLogin {
       grade: studentGrade.value,
       school: studentSchool.value,
       gender: studentGender.value,
-      prevStudent: prevStudent.value,
+      prevStudent: prevStudentValue,
       levelId: this.levelId,
       device: /Mobi|Android/i.test(navigator.userAgent) ? "Mobile" : "Desktop",
       deviceUserAgent: navigator.userAgent,
@@ -1983,17 +2070,6 @@ class classDetailsStripe extends parentLogin {
     //console.log('Data !!!!!', data)
     //return;
     var $this = this;
-    var resetRegisterButtons = function () {
-      register_btn_card.forEach((e) => {
-        if (e.classList.contains("option_b_card")) {
-          e.innerHTML = "Register via Credit Card (Has Fee)";
-        } else if (e.classList.contains("option_b_bt")) {
-          e.innerHTML = "Register via Bank Transfer";
-        } else {
-          e.innerHTML = "Register";
-        }
-      });
-    };
     return new Promise(function (resolve) {
       bdcFetch(`${window.BDC_API.paymentCheckout}createCheckoutId`, {
         method: "POST",
@@ -2837,6 +2913,7 @@ class classDetailsStripe extends parentLogin {
   // dropdown instead of an existing student.
   _resetStudentFormForNewStudent() {
     localStorage.removeItem('checkOutBasicData');
+    this._editingExistingStudent = false;
     var studentFirstName = document.getElementById('Student-First-Name');
     var studentLastName = document.getElementById('Student-Last-Name');
     var studentEmail = document.getElementById('Student-Email');
@@ -2959,6 +3036,8 @@ class classDetailsStripe extends parentLogin {
         }
 
         localStorage.setItem("checkOutBasicData", JSON.stringify(data));
+        // Legacy dropdown pick is still an existing profile — same prevStudent=Yes rule.
+        $this._editingExistingStudent = true;
         $this.updateBasicData('old_student');
         var selectedGrade = selected.studentGrade || selected.grade || "";
         $this._markStudentSelected((selected.studentName || "") + (selectedGrade ? " (" + selectedGrade + ")" : ""));
@@ -3192,6 +3271,7 @@ class classDetailsStripe extends parentLogin {
       }
 
       this._checkoutStudentProfiles = profiles;
+      this._markRestoredFamilyStudent();
 
       var countEl = scopeRoot.querySelector('.saved-student-count') || document.querySelector('.saved-student-count');
       if (countEl) {
@@ -3255,6 +3335,8 @@ class classDetailsStripe extends parentLogin {
     var grade = profile.studentGrade || profile.grade || '';
     var displayLabel = (profile.studentName || '') + (grade ? ' (' + grade + ')' : '');
 
+    // Checkout API rejects same-family student emails unless prevStudent=Yes.
+    this._editingExistingStudent = true;
     this._showCheckoutFormWrapper('Edit Student Profile');
     this._markStudentSelected(displayLabel);
     this._syncOldDropdownSelection(profile);
@@ -3345,6 +3427,7 @@ class classDetailsStripe extends parentLogin {
   }
   // Clears the student form for a brand-new profile.
   _resetForCreateNewStudent() {
+    this._editingExistingStudent = false;
     var studentFirstName = document.getElementById('Student-First-Name');
     var studentLastName = document.getElementById('Student-Last-Name');
     var studentEmail = document.getElementById('Student-Email');

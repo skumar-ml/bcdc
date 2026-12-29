@@ -74,7 +74,10 @@ function open(url, o = {}) {
   check("dashboard prefetches", p.calls.length === 1 && !!p.session.getItem(KEY));
   p = open("/summer-overview");
   await tick(20);
-  check("summer overview prefetches", p.calls.length === 1 && !!p.session.getItem(KEY));
+  check("summer overview prefetches",
+    p.calls.some((url) => url === API + "getCheckoutStudentProfiles/m1") &&
+    p.calls.some((url) => String(url).indexOf("getSummerOffering") >= 0) &&
+    !!p.session.getItem(KEY));
   p = open("/classes-overview", { session: p.session });
   await tick(20);
   check("fresh cache skips another prefetch", p.calls.length === 0);

@@ -101,4 +101,63 @@ Are there any dependent JS files: No (exposes window.BDCAuth, window.getMemberst
         api: global.BDC_API,
         isStaging: global.isStaging,
     };
+
+    function summerOverviewPath() {
+        return (((global.location && global.location.pathname) || "").replace(/\/$/, "") || "/") === "/summer-overview";
+    }
+
+    // Head script runs before the CMS card paints, so hide that placeholder on cold start.
+    (function installSummerOverviewGuard() {
+        var doc = global.document;
+        if (!summerOverviewPath() || !doc || doc.getElementById("bdc-summer-overview-guard")) return;
+        var style = doc.createElement("style");
+        style.id = "bdc-summer-overview-guard";
+        style.textContent = ".section-classes-overview_class-details-new .class-detail-wrapper{display:none !important;}";
+        (doc.head || doc.documentElement).appendChild(style);
+        global.setTimeout(function () {
+            var guard = doc.getElementById("bdc-summer-overview-guard");
+            if (guard && guard.parentNode) guard.parentNode.removeChild(guard);
+        }, 8000);
+    })();
+
+    (function watchSummerOverviewReveal() {
+        var doc = global.document;
+        if (!summerOverviewPath() || !doc || typeof doc.querySelectorAll !== "function") return;
+        var catalogReady = function () {
+            var cards = doc.querySelectorAll(".section-classes-overview_class-details-new .class-detail-wrapper");
+            if (!cards.length) return false;
+            var loader = doc.getElementById("summer-overview-loader");
+            // Production catalog script hides this loader after the API list is in place
+            if (loader && loader.style && loader.style.display === "none") return true;
+            return !doc.getElementById("bdc-summer-overview-guard");
+        };
+        var reveal = function () {
+            var guard = doc.getElementById("bdc-summer-overview-guard");
+            if (guard && guard.parentNode) guard.parentNode.removeChild(guard);
+        };
+        if (catalogReady()) {
+            reveal();
+            return;
+        }
+        if (typeof MutationObserver !== "function" || !doc.documentElement) return;
+        var observer = new MutationObserver(function () {
+            if (!catalogReady()) return;
+            observer.disconnect();
+            reveal();
+        });
+        observer.observe(doc.documentElement, {
+            childList: true,
+            subtree: true,
+            attributes: true,
+            attributeFilter: ["style", "aria-busy"],
+        });
+    })();
+
+    if (summerOverviewPath()) {
+        global.BDCAuth.summerOfferingPromise = bdcFetch(global.BDC_API.class + "getSummerOffering").then(function (response) {
+            if (!response.ok) throw new Error("Network response was not ok");
+            return response.json();
+        });
+        global.BDCAuth.summerOfferingPromise.catch(function () {});
+    }
 })(typeof window !== "undefined" ? window : this);
