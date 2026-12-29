@@ -150,6 +150,25 @@ class Utils {
 
 
     /**
+     * Dollar amount from getCreditBalance.
+     * No wallet yet comes back as creditBalance: null, which is $0.
+     * @param {Object|null} creditsData
+     * @returns {number|null} null when the payload is present but unreadable
+     */
+    static readCreditAmount(creditsData) {
+        // Missing wallet is a normal empty balance, not a failed lookup.
+        if (!creditsData || creditsData.creditBalance == null) {
+            return 0;
+        }
+        const amount = creditsData.creditBalance.creditBalance;
+        if (amount === undefined || amount === null || amount === "") {
+            return 0;
+        }
+        const n = Number(amount);
+        return Number.isFinite(n) ? n : null;
+    }
+
+    /**
      * Updates the credit amount displayed in the UI
      * Finds all elements with data-credit="amount" and updates their text content
      * @param {Object} creditsData - The credits data object containing creditBalance
@@ -157,10 +176,9 @@ class Utils {
      * @param {number} creditsData.creditBalance.creditBalance - The actual credit balance value
      */
     static updateCreditData(creditsData) {
-        // Validate creditsData structure
-        if (!creditsData || !creditsData.creditBalance || 
-            creditsData.creditBalance.creditBalance === undefined || 
-            creditsData.creditBalance.creditBalance === null) {
+        const creditAmount = Utils.readCreditAmount(creditsData);
+        // Unreadable payloads stay off the page; a missing wallet writes $0.
+        if (creditAmount === null) {
             console.error("Invalid credits data structure:", creditsData);
             return;
         }
@@ -170,7 +188,7 @@ class Utils {
         
         // Update each element's text content with the credit balance
         creditAmountElements.forEach(element => {
-            element.textContent = creditsData.creditBalance.creditBalance;
+            element.textContent = creditAmount;
         });
 
        /* requestAnimationFrame(() => {
@@ -252,15 +270,10 @@ class Utils {
                 const instance = new Utils();
                 const creditsData = await instance.#getCreditsData(webflowMemberId);
                 
-                // Check if creditBalance is 0 or invalid
-                const creditBalance = creditsData?.creditBalance?.creditBalance;
-                if (!creditsData || 
-                    !creditsData.creditBalance || 
-                    creditBalance === undefined || 
-                    creditBalance === null ||
-                    creditBalance === 0 ||
-                    Number(creditBalance) === 0) {
-                    console.log("Credit balance is 0 or invalid, not showing modal");
+                // No wallet, $0, or an unreadable payload: skip the modal and keep applyCredit false.
+                const creditBalance = Utils.readCreditAmount(creditsData);
+                if (creditBalance === null || creditBalance === 0) {
+                    console.log("Credit balance is 0, not showing modal");
                     return false;
                 }
                 

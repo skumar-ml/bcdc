@@ -1318,16 +1318,44 @@ class CheckOutWebflow {
 			});
 	}
 
+	// Starts the credit GET early so the pay click does not wait on a cold Lambda.
+	prefetchCreditBalance() {
+		var memberId = this.memberData && this.memberData.memberId;
+		if (!memberId || typeof Utils === "undefined" || typeof Utils.sharedJsonGet !== "function") {
+			return;
+		}
+		if (!window.BDC_API || !window.BDC_API.referral) {
+			return;
+		}
+		Utils.sharedJsonGet(window.BDC_API.referral + "getCreditBalance/" + memberId).catch(function () {});
+	}
+
 	// Updates click events in the database and redirects to the checkout URL
 	async updateClickEventInDB(checkOutUrl, paymentType) {
 		let checkOutData = localStorage.getItem('checkOutData')
     	var ach_payment = document.getElementById('ach_payment');
 		var card_payment = document.getElementById('card_payment');
+		var paylater_payment = document.getElementById('paylater_payment');
     	ach_payment.innerHTML = "Processing..."
     	ach_payment.style.pointerEvents = "none";
     	card_payment.innerHTML = "Processing..."
     	card_payment.style.pointerEvents = "none";
+		if (paylater_payment) {
+			paylater_payment.innerHTML = "Processing...";
+			paylater_payment.style.pointerEvents = "none";
+		}
+		var restorePayButtons = function () {
+			ach_payment.innerHTML = "Checkout";
+			ach_payment.style.pointerEvents = "auto";
+			card_payment.innerHTML = "Checkout";
+			card_payment.style.pointerEvents = "auto";
+			if (paylater_payment) {
+				paylater_payment.innerHTML = "Checkout";
+				paylater_payment.style.pointerEvents = "auto";
+			}
+		};
 		if(checkOutData == undefined){
+			restorePayButtons();
 			return true
 		}
 		// Prod = bergendebate.com, staging = webflow.io — pick from current page
@@ -1415,32 +1443,20 @@ class CheckOutWebflow {
       const isStringSuccessResponse = typeof responseText === "string" &&
         responseText.toLowerCase().includes("updated successfully");
       if (isStringSuccessResponse) {
-        ach_payment.innerHTML = "Checkout";
-        ach_payment.style.pointerEvents = "auto";
-        card_payment.innerHTML = "Checkout";
-        card_payment.style.pointerEvents = "auto";
+        // Keep Processing until Stripe opens; flipping back to Checkout looks like a stall.
         window.location = checkOutUrl;
         return;
       }
       if (responseText.success) {
         $this.$checkoutData = responseText;
         if (paymentType == 'ach_payment' && responseText.achUrl) {
-          ach_payment.innerHTML = "Checkout"
-          ach_payment.style.pointerEvents = "auto";
           window.location = responseText.achUrl;
         } else if (paymentType == 'card_payment' && responseText.cardUrl) {
-          card_payment.innerHTML = "Checkout"
-          card_payment.style.pointerEvents = "auto";
           window.location = responseText.cardUrl;
         } else if (paymentType == 'paylater_payment' && responseText.paylaterUrl) {
-          paylater_payment.innerHTML = "Checkout"
-          paylater_payment.style.pointerEvents = "auto";
           window.location = responseText.paylaterUrl;
         } else {
-		  ach_payment.innerHTML = "Checkout";
-		  ach_payment.style.pointerEvents = "auto";
-		  card_payment.innerHTML = "Checkout";
-		  card_payment.style.pointerEvents = "auto";
+		  restorePayButtons();
           console.error("[SummerCheckout] Missing updated redirect URL, stopping fallback to stale URL", {
             paymentType: paymentType,
             responseText: responseText
@@ -1448,17 +1464,16 @@ class CheckOutWebflow {
           return;
         }
       }else {
-		ach_payment.innerHTML = "Checkout";
-		ach_payment.style.pointerEvents = "auto";
-		card_payment.innerHTML = "Checkout";
-		card_payment.style.pointerEvents = "auto";
+		restorePayButtons();
         console.error("[SummerCheckout] checkoutUrlForStandard failed, stopping fallback to stale URL", {
           paymentType: paymentType,
           responseText: responseText
         });
         return;
       }
-    });
+    }).catch(function () {
+			restorePayButtons();
+		});
 	}
   
 	
@@ -1550,6 +1565,7 @@ class CheckOutWebflow {
 				$this.activeBreadCrumb('pay-deposite')
 				$this.activateDiv('checkout_payment');
 				$this.showSemesterBundleModal()
+				$this.prefetchCreditBalance();
 				$this.updateStudentDataInDB();
 			} else {
 				locationSessionError.style.display = 'block';
@@ -2179,6 +2195,7 @@ class CheckOutWebflow {
 		try {
 			// Handle checkout button
 			this.handlePaymentEvent();
+			this.prefetchCreditBalance();
 			// Handle previous and next button
 			this.addEventForPrevNaxt();
 			// activate program tab
