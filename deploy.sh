@@ -3,6 +3,7 @@
 # Deploy Webflow JS/CSS/assets to S3 and invalidate CloudFront.
 #
 #   ./deploy.sh --prod     # deploys to PRODUCTION
+#   ./deploy.sh --dev      # uploads only dev/*.js to <prod CDN>/dev/ for testing
 #   ./deploy.sh --stage    # deploys to STAGING, once that bucket exists
 #
 # Config (buckets + distribution IDs) is read from a gitignored .deploy.env
@@ -17,8 +18,9 @@ STAGE=""
 case "${1:-}" in
   --stage) STAGE="stage" ;;
   --prod)  STAGE="prod" ;;
+  --dev)   STAGE="dev" ;;
   *)
-    echo "Usage: ./deploy.sh --stage | --prod"
+    echo "Usage: ./deploy.sh --stage | --prod | --dev"
     exit 1
     ;;
 esac
@@ -35,8 +37,9 @@ source "$SCRIPT_DIR/.deploy.env"
 # Bucket region for the Webflow CDN (prod bucket is in us-east-1).
 AWS_REGION="${AWS_REGION:-us-east-1}"
 
-if [[ "$STAGE" == "prod" ]]; then
+if [[ "$STAGE" == "prod" || "$STAGE" == "dev" ]]; then
   ENV_NAME="production"
+  [[ "$STAGE" == "dev" ]] && ENV_NAME="dev"
   S3_BUCKET="${PROD_S3_BUCKET:-bcdc-webflow-cdn-prod}"
   DISTRIBUTION_ID="${PROD_CLOUDFRONT_DISTRIBUTION_ID:-}"
   CDN_BASE_URL="${PROD_CDN_BASE_URL:-https://cdn.bergendebate.com}"
@@ -69,9 +72,29 @@ fi
 echo "==> Deploying to $ENV_NAME (bucket: $S3_BUCKET, region: $AWS_REGION)"
 cd "$SCRIPT_DIR"
 
+# Test copies live under dev/ in the same bucket and never touch the root files
+if [[ "$STAGE" == "dev" ]]; then
+  compgen -G "dev/*.js" > /dev/null || { echo "No dev/*.js files to deploy."; exit 1; }
+  aws s3 sync dev/ "s3://${S3_BUCKET}/dev/" \
+    --region "$AWS_REGION" \
+    --exclude "*" \
+    --include "*.js" \
+    --exclude "*_selftest.js" \
+    --content-type "application/javascript; charset=utf-8" \
+    --cache-control "public, max-age=60, must-revalidate"
+  aws cloudfront create-invalidation \
+    --distribution-id "$DISTRIBUTION_ID" \
+    --paths "/dev/*" \
+    --query "Invalidation.Id" \
+    --output text
+  echo "==> Done. Example: ${CDN_BASE_URL}/dev/bdc-auth.js"
+  exit 0
+fi
+
 # Path filters applied after each --include.
 PATH_EXCLUDES=(
   --exclude "archive/*"
+  --exclude "dev/*"
   --exclude ".git/*"
   --exclude ".docs/*"
   --exclude "docs/*"
@@ -126,6 +149,8 @@ delete_removed_assets() {
 
   while IFS= read -r remote; do
     [[ -z "$remote" ]] && continue
+    # Leave test copies published by --dev in place
+    [[ "$remote" == dev/* ]] && continue
     if ! grep -Fxq "$remote" /tmp/bcdc-cdn-local-files.txt; then
       echo "Deleting removed object: $remote"
       aws s3 rm "s3://${S3_BUCKET}/${remote}" --region "$AWS_REGION"
