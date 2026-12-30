@@ -131,6 +131,18 @@ class CheckOutWebflow {
 		}
 	}
 
+	// Webflow CMS embeds program names as HTML, so "&" arrives as "&amp;".
+	decodeHtmlEntities(value) {
+		if (value == null || value === "") return value;
+		return String(value)
+			.replace(/&amp;/g, "&")
+			.replace(/&#38;/g, "&")
+			.replace(/&lt;/g, "<")
+			.replace(/&gt;/g, ">")
+			.replace(/&quot;/g, '"')
+			.replace(/&#39;/g, "'");
+	}
+
 	// Keeps the latest summer checkout available for the header cart.
 	// checkOutData is still the active checkout and can be replaced by semester.
 	persistSummerCart() {
@@ -139,6 +151,13 @@ class CheckOutWebflow {
 			if (!raw) return;
 			var data = JSON.parse(raw);
 			if (!data || data.levelId || !(data.programId || data.summerSessionId || data.label)) return;
+			if (data.label) {
+				var decodedLabel = this.decodeHtmlEntities(data.label);
+				if (decodedLabel !== data.label) {
+					data.label = decodedLabel;
+					localStorage.setItem('checkOutData', JSON.stringify(data));
+				}
+			}
 			data.cartType = 'summer';
 			data.checkoutPath = window.location.pathname;
 			if (!data.createdOn) data.createdOn = new Date().toISOString();

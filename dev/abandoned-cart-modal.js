@@ -239,6 +239,26 @@ class AbandonedCartModal {
     }
   }
 
+  decodeHtmlEntities(value) {
+    if (value == null || value === "") return value;
+    return String(value)
+      .replace(/&amp;/g, "&")
+      .replace(/&#38;/g, "&")
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">")
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;/g, "'");
+  }
+
+  cleanStoredCartLabel(key, data) {
+    if (!data || !data.label) return data;
+    var decoded = this.decodeHtmlEntities(data.label);
+    if (decoded === data.label) return data;
+    data.label = decoded;
+    localStorage.setItem(key, JSON.stringify(data));
+    return data;
+  }
+
   isSummerCart(data) {
     if (!data || data.levelId) return false;
     return !!(data.programId || data.summerSessionId || data.updateData || data.cartType === "summer" || (data.successUrl && String(data.successUrl).indexOf("type=Summer") !== -1));
@@ -252,6 +272,7 @@ class AbandonedCartModal {
   syncHeaderCartsFromCheckout() {
     var checkout = this.readStoredCart("checkOutData");
     if (!checkout) return;
+    if (this.isSummerCart(checkout)) this.cleanStoredCartLabel("checkOutData", checkout);
     if (this.isSemesterCart(checkout) && this.shouldReplaceSavedCart("semesterCartData", checkout)) {
       localStorage.setItem("semesterCartData", JSON.stringify(checkout));
     }
@@ -374,7 +395,7 @@ class AbandonedCartModal {
         note.style.display = bundle ? "" : "none";
       }
     } else {
-      this.setCartTitle(title, name, cart.label || "Summer");
+      this.setCartTitle(title, name, this.decodeHtmlEntities(cart.label) || "Summer");
       if (detail) detail.textContent = [location, cart.sessionName].filter(Boolean).join("  ·  ");
       var start = this.formatShortDate(cart.sessionStartDate);
       var end = this.formatShortDate(cart.sessionEndDate);
@@ -400,12 +421,11 @@ class AbandonedCartModal {
     menu.style.display = "none";
 
     var trigger = document.querySelector('.cart-icon-rounded-div[data-ms-content="members"]');
-    var wrapper = document.querySelector(".cart-wrapper") || trigger;
-    if (wrapper) {
-      wrapper.addEventListener("mouseenter", function () { menu.style.display = "block"; });
-      wrapper.addEventListener("mouseleave", function () { menu.style.display = "none"; });
+    if (trigger) {
+      trigger.addEventListener("click", function () {
+        menu.style.display = menu.style.display === "block" ? "none" : "block";
+      });
     }
-    if (trigger) trigger.addEventListener("click", function () { menu.style.display = "block"; });
 
     var closeLink = document.getElementById("ab_close_link");
     if (closeLink) {
@@ -436,7 +456,7 @@ class AbandonedCartModal {
     var menu = document.querySelector(".card-detail-rounded-div-new");
     if (!menu) return false;
     var semesterCart = this.readStoredCart("semesterCartData");
-    var summerCart = this.readStoredCart("summerCartData");
+    var summerCart = this.cleanStoredCartLabel("summerCartData", this.readStoredCart("summerCartData"));
     if (!this.isSemesterCart(semesterCart)) semesterCart = null;
     if (!this.isSummerCart(summerCart) || !(summerCart.firstName || summerCart.studentName)) summerCart = null;
 
