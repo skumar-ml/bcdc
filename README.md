@@ -35,7 +35,7 @@ This uploads only `dev/*.js` to `https://cdn.bergendebate.com/dev/<file>`. Point
 - `make_up_session.js` – Make-up session list and Acuity booking links. Live `/portal/make-up-session` still loads this file.
 - `program.js` – Semester programs page behavior.
 - `summer_overview.js` – Summer overview page behavior.
-- `abandoned-cart-modal.js` – Client-side modal logic that detects stale checkout data and nudges members to recover their cart.
+- `abandoned-cart-modal.js` – Client-side modal logic that detects stale checkout data and nudges members to recover their cart. Also fills the header cart with the latest semester and summer checkouts.
 - `announcement.js` – Handles announcement display and management within the portal interface.
 - `bdc-programs-checkout.css` – Styling for BCDC program checkout pages and components.
 - `brief-checkout.js` – Checkout flow for briefs that fetches topic details, handles previews, and processes payments. Also boots `/briefs-checkout` and the login modal.
