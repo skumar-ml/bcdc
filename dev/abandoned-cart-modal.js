@@ -397,6 +397,16 @@ class AbandonedCartModal {
     var menu = document.querySelector(".card-detail-rounded-div-new");
     if (!menu || menu.dataset.cartBound === "true") return;
     menu.dataset.cartBound = "true";
+    menu.style.display = "none";
+
+    var trigger = document.querySelector('.cart-icon-rounded-div[data-ms-content="members"]');
+    var wrapper = document.querySelector(".cart-wrapper") || trigger;
+    if (wrapper) {
+      wrapper.addEventListener("mouseenter", function () { menu.style.display = "block"; });
+      wrapper.addEventListener("mouseleave", function () { menu.style.display = "none"; });
+    }
+    if (trigger) trigger.addEventListener("click", function () { menu.style.display = "block"; });
+
     var closeLink = document.getElementById("ab_close_link");
     if (closeLink) {
       closeLink.addEventListener("click", function () {
@@ -419,6 +429,7 @@ class AbandonedCartModal {
     };
     bindRemove(semesterCard, "semesterCartData");
     bindRemove(summerCard, "summerCartData");
+    this.displayCartMenuData();
   }
 
   renderNewCartMenu() {
@@ -431,6 +442,7 @@ class AbandonedCartModal {
 
     var semesterCard = document.getElementById("semester_card");
     var summerCard = document.getElementById("summer_card");
+    var emptyCard = document.getElementById("empty_card");
     this.fillProgramCard(semesterCard, semesterCart, "semester");
     this.fillProgramCard(summerCard, summerCart, "summer");
 
@@ -438,9 +450,10 @@ class AbandonedCartModal {
     var header = menu.querySelector(".ab_card-header-text");
     if (header) header.textContent = "Your cart (" + count + ")";
     if (summerCard) summerCard.classList.toggle("border-top", !!(semesterCart && summerCart));
+    if (emptyCard) emptyCard.style.display = count ? "none" : "";
 
     var wrapper = menu.querySelector(".checkout-detail-wrapper");
-    if (wrapper) wrapper.style.display = count ? "" : "none";
+    if (wrapper) wrapper.style.display = "";
 
     var cartRedIcons = document.querySelectorAll("[data-cart-menu='red-icon']");
     cartRedIcons.forEach(function (icon) { icon.style.display = count ? "block" : "none"; });
@@ -450,17 +463,18 @@ class AbandonedCartModal {
 
    // Displays cart information in the menu sidebar with program details and student name
    displayCartMenuData() {
+    this.expireStaleSemesterCart();
     this.syncHeaderCartsFromCheckout();
     var renderedNewCart = this.renderNewCartMenu();
     // Keep the previous cart menu in sync when that markup is still on the page.
     // get checkOutData from local storage
     const noRecordsDivs = document.querySelectorAll("[data-cart-menu='no-records-div']");
-    const cartDataDivs = document.querySelectorAll("[data-cart-menu='cart-data-div']");
+    const cartDataDivs = document.querySelectorAll("[data-cart-menu='cart-data-div']:not(.card-detail-rounded-div-new)");
     const cartRedIcons = document.querySelectorAll("[data-cart-menu='red-icon']");
     if(!noRecordsDivs.length && !cartDataDivs.length) {
         if (!renderedNewCart) console.error("No elements found with data-cart-menu attributes.");
         return;
-    }  
+    }
     if (!localStorage.getItem("checkOutData")) {
         noRecordsDivs.forEach(div => div.style.display = "block");
         cartDataDivs.forEach(div => div.style.display = "none");
