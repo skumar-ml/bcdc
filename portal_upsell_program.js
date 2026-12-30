@@ -28,10 +28,10 @@ class DisplaySuppProgram {
       el.style.setProperty("display", "none", "important");
     });
     this.memberData = memberData;
-    console.log("Constructor initialized", {
-      memberId: memberData && memberData.memberId,
-      baseUrl: memberData && memberData.baseUrl,
-    });
+    // console.log("Constructor initialized", {
+      // memberId: memberData && memberData.memberId,
+      // baseUrl: memberData && memberData.baseUrl,
+    // });
     this.displaySupplementaryProgram();
     this.updateOldStudentList();
     this.handlePaymentEvents();
@@ -47,10 +47,10 @@ class DisplaySuppProgram {
   }
   logDebug(message, payload) {
     if (payload !== undefined) {
-      console.log("[PortalUpsell]", message, payload);
+      // console.log("[PortalUpsell]", message, payload);
       return;
     }
-    console.log("[PortalUpsell]", message);
+    // console.log("[PortalUpsell]", message);
   }
   /**
    *
@@ -84,7 +84,7 @@ class DisplaySuppProgram {
   }
   // Fetches data from the specified API endpoint
   async fetchData(endpoint, baseUrl) {
-    console.log("Fetching data", { endpoint: endpoint, baseUrl: baseUrl });
+    // console.log("Fetching data", { endpoint: endpoint, baseUrl: baseUrl });
     try {
       const response = await bdcFetch(`${baseUrl}${endpoint}`);
       if (!response.ok) {
@@ -101,10 +101,10 @@ class DisplaySuppProgram {
         }
         throw parseError;
       }
-      console.log("Fetch success", {
-        endpoint: endpoint,
-        count: Array.isArray(data) ? data.length : undefined,
-      });
+      // console.log("Fetch success", {
+        // endpoint: endpoint,
+        // count: Array.isArray(data) ? data.length : undefined,
+      // });
       return data;
     } catch (error) {
       console.error("Error fetching data:", error);
@@ -113,30 +113,30 @@ class DisplaySuppProgram {
   }
   // Fetches and displays supplementary programs
   async displaySupplementaryProgram() {
-    console.log("displaySupplementaryProgram started");
+    // console.log("displaySupplementaryProgram started");
     try {
       //this.spinner.style.display = "block";
       this.$suppPro = await this.fetchData("getUpsellProgram?type=portal", this.memberData.baseUrl);
-      console.log("Upsell programs loaded", { totalGroups: this.$suppPro.length });
+      // console.log("Upsell programs loaded", { totalGroups: this.$suppPro.length });
       this.handleClickEvents();
       this.closeIconEvent();
       if (this.$suppPro.length === 0) {
-        console.log("No supplementary programs returned");
+        // console.log("No supplementary programs returned");
        // this.spinner.style.display = "none";
       } else {
-        console.log("Creating bundle program UI");
+        // console.log("Creating bundle program UI");
         this.createBundleProgram();
         //this.spinner.style.display = "none";
       }
     } catch (error) {
       console.error("Error in displaySupplementaryProgram:", error);
-      console.log("displaySupplementaryProgram failed", { error: error.message });
+      // console.log("displaySupplementaryProgram failed", { error: error.message });
       //this.spinner.style.display = "none";
     }
   }
   // Creates bundle program cards
   createBundleProgram() {
-    console.log("createBundleProgram started");
+    // console.log("createBundleProgram started");
     const cardContainer = document.querySelector(
       "[data-upSell='card-container']"
     );
@@ -144,11 +144,11 @@ class DisplaySuppProgram {
       "[data-upSell='modal-card-container']"
     );
     if (!cardContainer) {
-      console.log("Card container missing; abort createBundleProgram");
+      // console.log("Card container missing; abort createBundleProgram");
       return;
     }
     if (!modalCardContainer) {
-      console.log("Modal card container missing; abort createBundleProgram");
+      // console.log("Modal card container missing; abort createBundleProgram");
       return;
     }
     modalCardContainer.innerHTML = ""; // Clear existing content
@@ -157,7 +157,7 @@ class DisplaySuppProgram {
     var academicData = this.$suppPro.filter((item) => {
       return item.sessionId !== 2;
     });
-    console.log("Academic data prepared", { groups: academicData.length });
+    // console.log("Academic data prepared", { groups: academicData.length });
 
     academicData.forEach((item) => {
       var currentSessionId = item.sessionId;
@@ -165,10 +165,10 @@ class DisplaySuppProgram {
       var bundleData = item.upsellPrograms.filter(
         (bundle) => bundle.sessionId !== currentSessionId
       );
-      console.log("Bundle data calculated", {
-        currentSessionId: currentSessionId,
-        bundleCount: bundleData.length,
-      });
+      // console.log("Bundle data calculated", {
+        // currentSessionId: currentSessionId,
+        // bundleCount: bundleData.length,
+      // });
       // if bundle data empty hide upSellEls
       if(bundleData.length == 0){
         this.upSellEls.forEach((el) => {
@@ -201,7 +201,7 @@ class DisplaySuppProgram {
     discountEl.forEach(el=>{
       el.innerHTML = "$"+this.numberWithCommas(totalDiscount);
     })
-    console.log("Total discount updated", { totalDiscount: totalDiscount });
+    // console.log("Total discount updated", { totalDiscount: totalDiscount });
   }
   // Creates a single bundle program card for the main display
   createBundleCard(singleBundleData) {
@@ -222,10 +222,10 @@ class DisplaySuppProgram {
     checkboxDiv.appendChild(input);
 
     input.addEventListener("change", (event) => {
-      console.log("Main card checkbox changed", {
-        programId: singleBundleData.upsellProgramId,
-        checked: event.target.checked,
-      });
+      // console.log("Main card checkbox changed", {
+        // programId: singleBundleData.upsellProgramId,
+        // checked: event.target.checked,
+      // });
       if (event.target.checked) {
         if (!this.$selectedProgram.includes(singleBundleData)) {
           this.$selectedProgram.push(singleBundleData);
@@ -266,9 +266,9 @@ class DisplaySuppProgram {
         }
       });
       $this.disableEnableBuyNowButton();
-      console.log("Main card selection updated", {
-        selectedCount: this.$selectedProgram.length,
-      });
+      // console.log("Main card selection updated", {
+        // selectedCount: this.$selectedProgram.length,
+      // });
     });
 
     // Content container
@@ -342,10 +342,10 @@ class DisplaySuppProgram {
     input.value = singleBundleData.label || "";
     input.setAttribute("data-upsell-program-id", singleBundleData.upsellProgramId);
     input.addEventListener("change", (event) => {
-      console.log("Modal card checkbox changed", {
-        programId: singleBundleData.upsellProgramId,
-        checked: event.target.checked,
-      });
+      // console.log("Modal card checkbox changed", {
+        // programId: singleBundleData.upsellProgramId,
+        // checked: event.target.checked,
+      // });
       if (event.target.checked) {
         if (!this.$selectedProgram.includes(singleBundleData)) {
           this.$selectedProgram.push(singleBundleData);
@@ -386,9 +386,9 @@ class DisplaySuppProgram {
         }
       });
       $this.disableEnableBuyNowButton();
-      console.log("Modal card selection updated", {
-        selectedCount: this.$selectedProgram.length,
-      });
+      // console.log("Modal card selection updated", {
+        // selectedCount: this.$selectedProgram.length,
+      // });
     });
     checkboxDiv.appendChild(input);
     const headingWrapper = this.creEl("div")
@@ -451,7 +451,7 @@ class DisplaySuppProgram {
     closeLinks.forEach(function (closeLink) {
       closeLink.addEventListener("click", function (event) {
         event.preventDefault();
-        console.log("Semester modal close clicked");
+        // console.log("Semester modal close clicked");
         $this.hideModal(semesterBundleModal);
         window.scrollTo({ top: 0, behavior: "smooth" });
       });
@@ -462,7 +462,7 @@ class DisplaySuppProgram {
       closeModal.forEach((close_modal_link) => {
         close_modal_link.addEventListener("click", function (event) {
           event.preventDefault();
-          console.log("Modal close element clicked");
+          // console.log("Modal close element clicked");
           $this.hideModal(semesterBundleModal);
           window.scrollTo({ top: 0, behavior: "smooth" });
         });
@@ -473,7 +473,7 @@ class DisplaySuppProgram {
     // Add click event listener to the learn more button
     allLearnMore.addEventListener("click", function (event) {
       event.preventDefault();
-      console.log("Learn more clicked; opening semester modal");
+      // console.log("Learn more clicked; opening semester modal");
       semesterBundleModal.classList.add("show");
       semesterBundleModal.style.display = "flex";
     });
@@ -491,9 +491,9 @@ class DisplaySuppProgram {
     addToCartButtons.forEach((button) => {
       button.addEventListener("click", function (event) {
         event.preventDefault();
-        console.log("Add to cart clicked", {
-          selectedCount: $this.$selectedProgram.length,
-        });
+        // console.log("Add to cart clicked", {
+          // selectedCount: $this.$selectedProgram.length,
+        // });
         // $this.$selectedProgram = item;
         //$this.updatePayNowModelAmount();
         const buyNowModal = document.getElementById("buyNowModal");
@@ -523,7 +523,7 @@ class DisplaySuppProgram {
       closeLink.addEventListener("click", function (event) {
         event.preventDefault();
         event.stopPropagation(); // Prevent event bubbling
-        console.log("[PortalUpsell]", "Close icon clicked");
+        // console.log("[PortalUpsell]", "Close icon clicked");
 
         // First, try getting the modal from `data-target`
         const targetModalId = closeLink.getAttribute("data-target");
@@ -537,7 +537,7 @@ class DisplaySuppProgram {
         }
 
         if (targetModal) {
-          console.log(`Closing ${targetModal.id}`);
+          // console.log(`Closing ${targetModal.id}`);
           targetModal.classList.remove("show");
           targetModal.style.display = "none";
         }
@@ -552,9 +552,9 @@ class DisplaySuppProgram {
     );
   }
   async updateOldStudentList() {
-    console.log("updateOldStudentList started", {
-      memberId: this.memberData.memberId,
-    });
+    // console.log("updateOldStudentList started", {
+      // memberId: this.memberData.memberId,
+    // });
     try {
       // Use selling endpoint and apply only selected-program conditions in UI
       const allStudentsResponse = await this.fetchData(
@@ -566,7 +566,7 @@ class DisplaySuppProgram {
         (typeof allStudentsResponse === "string" &&
           allStudentsResponse.toLowerCase().indexOf("no data") >= 0);
       if (isNoDataMessage) {
-        console.log("Student API returned no data; hiding portal upsell UI");
+        // console.log("Student API returned no data; hiding portal upsell UI");
         this.$portalStudentDataAvailable = false;
         this.hidePortalUpsellSection();
         return;
@@ -575,7 +575,7 @@ class DisplaySuppProgram {
       // Keep full API history rows for purchased-program checks
       this.$allStudentHistory = allStudents;
       if (allStudents.length === 0) {
-        console.log("No previous students found");
+        // console.log("No previous students found");
         this.$portalStudentDataAvailable = false;
         this.hidePortalUpsellSection();
         return;
@@ -584,14 +584,14 @@ class DisplaySuppProgram {
       const filterData = this.getDedupedStudents(allStudents);
       this.$previousStudents = filterData;
       this.$portalStudentDataAvailable = true;
-      console.log("Student list prepared", {
-        totalStudents: allStudents.length,
-        uniqueStudents: filterData.length,
-      });
+      // console.log("Student list prepared", {
+        // totalStudents: allStudents.length,
+        // uniqueStudents: filterData.length,
+      // });
       this.refreshStudentListBySelectedProgram();
     } catch (error) {
       console.error("Error fetching API data:", error);
-      console.log("updateOldStudentList failed", { error: error.message });
+      // console.log("updateOldStudentList failed", { error: error.message });
       this.$portalStudentDataAvailable = false;
       this.hidePortalUpsellSection();
 
@@ -642,21 +642,21 @@ class DisplaySuppProgram {
       );
       if (hasSelectedProgramAlready) {
         if (!quietLog) {
-          console.log("Excluding student: already purchased selected program", {
-            studentName: student.studentName,
-            paymentId: student.paymentId,
-            selectedUpsellIds: ids,
-          });
+          // console.log("Excluding student: already purchased selected program", {
+            // studentName: student.studentName,
+            // paymentId: student.paymentId,
+            // selectedUpsellIds: ids,
+          // });
         }
         return false;
       }
       if (this.selectedIncludesSummerUpsell(ids) && student.isSummerProgram) {
         if (!quietLog) {
-          console.log("Excluding student: summer upsell selected with summer student", {
-            studentName: student.studentName,
-            paymentId: student.paymentId,
-            selectedUpsellIds: ids,
-          });
+          // console.log("Excluding student: summer upsell selected with summer student", {
+            // studentName: student.studentName,
+            // paymentId: student.paymentId,
+            // selectedUpsellIds: ids,
+          // });
         }
         return false;
       }
@@ -714,7 +714,7 @@ class DisplaySuppProgram {
     const selectedUpsellIds = this.$selectedProgram.map((program) =>
       Number(program.upsellProgramId)
     );
-    console.log("Selected upsell ids for student filter", selectedUpsellIds);
+    // console.log("Selected upsell ids for student filter", selectedUpsellIds);
     return this.getEligibleStudentsBySelectedUpsellIds(
       students,
       selectedUpsellIds,
@@ -767,7 +767,7 @@ class DisplaySuppProgram {
       this.upSellEls.forEach((el) => {
         el.style.setProperty("display", "none", "important");
       });
-      console.log("[PortalUpsell] Hiding bundle-sem-rounded-red-div; no eligible students for any program");
+      // console.log("[PortalUpsell] Hiding bundle-sem-rounded-red-div; no eligible students for any program");
       return;
     }
     if (this.$portalStudentDataAvailable !== false) {
@@ -799,7 +799,7 @@ class DisplaySuppProgram {
   renderStudentOptions(students) {
     const selectBoxes = this.getPortalStudentSelectElements();
     if (!selectBoxes.length) {
-      console.log("portal-students select box not found");
+      // console.log("portal-students select box not found");
       return;
     }
     const previousValue = selectBoxes[0].value;
@@ -829,46 +829,46 @@ class DisplaySuppProgram {
       selectBox.dispatchEvent(new Event("change", { bubbles: true }));
       selectBox.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    console.log("Rendered portal-students options", {
-      selectCount: selectBoxes.length,
-      students: students.map((s) => ({
-        studentName: s.studentName,
-        paymentId: s.paymentId,
-        isBundled: s.isBundled,
-        upsellProgramIds: s.upsellProgramIds,
-      })),
-    });
+    // console.log("Rendered portal-students options", {
+      // selectCount: selectBoxes.length,
+      // students: students.map((s) => ({
+        // studentName: s.studentName,
+        // paymentId: s.paymentId,
+        // isBundled: s.isBundled,
+        // upsellProgramIds: s.upsellProgramIds,
+      // })),
+    // });
   }
   refreshStudentListBySelectedProgram() {
     if (!Array.isArray(this.$previousStudents) || this.$previousStudents.length === 0) {
-      console.log("No cached students available for filtering");
+      // console.log("No cached students available for filtering");
       return;
     }
     const eligibleStudents = this.getEligibleStudentsBySelectedProgram(this.$previousStudents);
-    console.log("Filtered student list by selected program", {
-      selectedProgramIds: this.$selectedProgram.map((p) => p.upsellProgramId),
-      totalStudents: this.$previousStudents.length,
-      eligibleStudents: eligibleStudents.length,
-    });
+    // console.log("Filtered student list by selected program", {
+      // selectedProgramIds: this.$selectedProgram.map((p) => p.upsellProgramId),
+      // totalStudents: this.$previousStudents.length,
+      // eligibleStudents: eligibleStudents.length,
+    // });
     this.renderStudentOptions(eligibleStudents);
     this.hydrateBuyNowModalProgramRows();
     this.syncPerProgramCardVisibility();
   }
 
   async initSupplementaryPayment(paymentId, upsellProgramId, programName, amount) {
-    console.log("initSupplementaryPayment started", {
-      paymentId: paymentId,
-      upsellProgramId: upsellProgramId,
-      amount: amount,
-    });
+    // console.log("initSupplementaryPayment started", {
+      // paymentId: paymentId,
+      // upsellProgramId: upsellProgramId,
+      // amount: amount,
+    // });
 
     // Open Bergen credits modal and wait for user's decision
     // This will show the modal, fetch credit data, and wait for user to choose apply/no
    const applyCredit = await Utils.waitForCreditApplicationChoice(this.memberData.memberId);
     
     // applyCredit is now set: true if "apply" was clicked, false if "no" was clicked
-    console.log("Apply credit:", applyCredit);
-    console.log("Credit application choice received", { applyCredit: applyCredit });
+    // console.log("Apply credit:", applyCredit);
+    // console.log("Credit application choice received", { applyCredit: applyCredit });
     // Must match Stripe session cancel_url. Chrome back follows history (often dashboard);
     // Stripe back uses cancel_url — same string we POST here. Restore full URL on pageshow via sessionStorage.
     var pathForCancel =
@@ -900,7 +900,7 @@ class DisplaySuppProgram {
       memberId: this.memberData.memberId,
       applyCredit: applyCredit,
     };
-    console.log("Checkout payload prepared", data);
+    // console.log("Checkout payload prepared", data);
     // Create the POST request
     bdcFetch(`${window.BDC_API.paymentCheckout}checkoutUrlForUpsellProgram`, {
       method: "POST", // Specify the method
@@ -917,19 +917,19 @@ class DisplaySuppProgram {
         return response.json(); // Parse the JSON from the response
       })
       .then((data) => {
-        console.log("Success:", data); // Handle the JSON data
-        console.log("Checkout API success response", data);
+        // console.log("Success:", data); // Handle the JSON data
+        // console.log("Checkout API success response", data);
         if (data.success) {
-          console.log(data.cardUrl);
+          // console.log(data.cardUrl);
           window.location.href = data.cardUrl;
         } else {
-          console.log("Checkout API response marked unsuccessful");
+          // console.log("Checkout API response marked unsuccessful");
           this.resetPaySuppProgramButton();
         }
       })
       .catch((error) => {
         console.error("There was a problem with the fetch operation:", error); // Handle errors
-        console.log("Checkout API request failed", { error: error.message });
+        // console.log("Checkout API request failed", { error: error.message });
         this.resetPaySuppProgramButton();
       });
   }
@@ -939,19 +939,19 @@ class DisplaySuppProgram {
     payBtn.innerHTML = "Pay Now";
     payBtn.style.pointerEvents = "auto";
     payBtn.disabled = false;
-    console.log("Pay button reset to default state");
+    // console.log("Pay button reset to default state");
   }
   attachBackRestoreHandler() {
     var $this = this;
     window.addEventListener("pageshow", function (event) {
-      console.log("pageshow triggered", { persisted: event.persisted });
+      // console.log("pageshow triggered", { persisted: event.persisted });
       const navEntries = performance.getEntriesByType("navigation");
       const isHistoryNav =
         navEntries &&
         navEntries.length > 0 &&
         navEntries[0].type === "back_forward";
       if (!(event.persisted || isHistoryNav)) {
-        console.log("pageshow ignored; not a history navigation");
+        // console.log("pageshow ignored; not a history navigation");
         return;
       }
       var stored = null;
@@ -959,14 +959,14 @@ class DisplaySuppProgram {
         stored = sessionStorage.getItem(PORTAL_UPSELL_STRIPE_CANCEL_URL_KEY);
       } catch (e) {}
       if (stored) {
-        console.log("Found stored cancel URL", { stored: stored });
+        // console.log("Found stored cancel URL", { stored: stored });
         try {
           var storedU = new URL(stored);
           var currentU = new URL(window.location.href);
           var storedKey = storedU.origin + storedU.pathname + storedU.search;
           var currentKey = currentU.origin + currentU.pathname + currentU.search;
           if (storedKey !== currentKey && storedU.origin === currentU.origin) {
-            console.log("Restoring page via stored cancel URL");
+            // console.log("Restoring page via stored cancel URL");
             window.location.replace(stored);
             return;
           }
@@ -983,9 +983,9 @@ class DisplaySuppProgram {
     const payBtn = document.getElementById("pay-supp-program");
     payBtn.addEventListener("click", function (event) {
       event.preventDefault();
-      console.log("Pay button clicked", {
-        selectedCount: $this.$selectedProgram.length,
-      });
+      // console.log("Pay button clicked", {
+        // selectedCount: $this.$selectedProgram.length,
+      // });
 
       const portalSelects = $this.getPortalStudentSelectElements();
       const studentEl =
@@ -1007,11 +1007,11 @@ class DisplaySuppProgram {
         ).toFixed(2);
         // Check if the program name, upsellProgramId, amount, and paymentId are defined
         let paymentId = studentEl.value;
-        console.log("Payment input prepared", {
-          paymentId: paymentId,
-          programName: programName,
-          amount: amount,
-        });
+        // console.log("Payment input prepared", {
+          // paymentId: paymentId,
+          // programName: programName,
+          // amount: amount,
+        // });
         if (programName && upsellProgramId && amount && paymentId) {
           $this.initSupplementaryPayment(
             paymentId,
@@ -1020,11 +1020,11 @@ class DisplaySuppProgram {
             amount
           );
         } else {
-          console.log("Payment blocked; missing required fields");
+          // console.log("Payment blocked; missing required fields");
           $this.resetPaySuppProgramButton();
         }
       } else {
-        console.log("Payment blocked; student not selected");
+        // console.log("Payment blocked; student not selected");
         alert("Please select student");
         $this.resetPaySuppProgramButton();
       }
@@ -1058,15 +1058,15 @@ class DisplaySuppProgram {
         button.disabled = true; // Disable each button
         button.classList.add("disabled");
       });
-      console.log("Buy now buttons disabled");
+      // console.log("Buy now buttons disabled");
     } else {
       buyNowButton.forEach((button) => {
         button.disabled = false; // Enable each button
         button.classList.remove("disabled");
       });
-      console.log("Buy now buttons enabled", {
-        selectedCount: this.$selectedProgram.length,
-      });
+      // console.log("Buy now buttons enabled", {
+        // selectedCount: this.$selectedProgram.length,
+      // });
     }
     this.refreshStudentListBySelectedProgram();
   }
@@ -1155,10 +1155,10 @@ class DisplaySuppProgram {
 
       // Add checkbox event logic
       input.addEventListener("change", (event) => {
-        console.log("Pay now modal checkbox changed", {
-          programId: singleBundleData.upsellProgramId,
-          checked: event.target.checked,
-        });
+        // console.log("Pay now modal checkbox changed", {
+          // programId: singleBundleData.upsellProgramId,
+          // checked: event.target.checked,
+        // });
         if (event.target.checked) {
           if (!this.$selectedProgram.includes(singleBundleData)) {
             this.$selectedProgram.push(singleBundleData);
@@ -1197,9 +1197,9 @@ class DisplaySuppProgram {
           }
         });
         this.disableEnableBuyNowButton();
-        console.log("Pay now modal selection updated", {
-          selectedCount: this.$selectedProgram.length,
-        });
+        // console.log("Pay now modal selection updated", {
+          // selectedCount: this.$selectedProgram.length,
+        // });
       });
 
       return wrapper;
@@ -1211,10 +1211,10 @@ class DisplaySuppProgram {
     var programs = this.$bundleData;
     const payNowContainer = document.querySelector("[data-upSell='payNow-modal-card-container']");
     if (!payNowContainer) return;
-    console.log("Rendering pay now modal cards", {
-      bundleCount: programs.length,
-      selectedCount: this.$selectedProgram.length,
-    });
+    // console.log("Rendering pay now modal cards", {
+      // bundleCount: programs.length,
+      // selectedCount: this.$selectedProgram.length,
+    // });
     if (this.$selectedProgram.length == programs.length) {
       payNowContainer.innerHTML = "";
       const allPrograms = Array.isArray(this.$bundleData) ? this.$bundleData : programs;
@@ -1230,9 +1230,9 @@ class DisplaySuppProgram {
         isFirstCard = false;
         payNowContainer.appendChild(card);
       });
-      console.log("Pay now modal: all programs selected; rendered rows for hide sync", {
-        renderedCount: allPrograms.length,
-      });
+      // console.log("Pay now modal: all programs selected; rendered rows for hide sync", {
+        // renderedCount: allPrograms.length,
+      // });
       this.hydrateBuyNowModalProgramRows();
       this.syncPerProgramCardVisibility();
       return;
@@ -1248,7 +1248,7 @@ class DisplaySuppProgram {
       const card = this.createPayNowModalCard(program);
       payNowContainer.appendChild(card);
     });
-    console.log("Pay now modal cards rendered", { renderedCount: programs.length });
+    // console.log("Pay now modal cards rendered", { renderedCount: programs.length });
     this.hydrateBuyNowModalProgramRows();
     this.syncPerProgramCardVisibility();
   }
@@ -1260,7 +1260,7 @@ class DisplaySuppProgram {
     if (grayElem) grayElem.innerHTML = `$${amount.toFixed(2)}`;
       // After deposit price is updated, now recalc the discount
     Utils.calculateDiscountPrice();
-    console.log("Credit modal amount updated", { amount: amount });
+    // console.log("Credit modal amount updated", { amount: amount });
   }
 }
 

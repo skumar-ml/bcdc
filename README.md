@@ -20,6 +20,14 @@ Copy `.deploy.env.example` to `.deploy.env`. Production upload:
 
 That syncs the root assets, then invalidates CloudFront. Staging CDN is not created yet.
 
+To try a change before it goes live, copy the script into `dev/`, edit the copy, and run:
+
+```bash
+./deploy.sh --dev
+```
+
+This uploads only `dev/*.js` to `https://cdn.bergendebate.com/dev/<file>`. Point the Webflow tag at that URL to test and back at the root URL to revert. `--prod` leaves `dev/` alone. Once a change is approved, copy it over the root file.
+
 ## Used File and Description
 - `bdc-auth.js` – Shared Memberstack auth helpers (`getMemberstackToken`, `window.BDC_API`, `bdcFetch`, `isStaging`) that attach `Authorization: Bearer <token>` to protected AWS API calls. Load this first in the Webflow site-wide Head.
 - `family-members.js` – Family members list, create/edit modals, and DOB validation for the portal family page.

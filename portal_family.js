@@ -1,10 +1,10 @@
 /*
 Portal family members page: lists household members and handles add/edit modals.
-Boots the portal shell, loads members for the logged-in account, and saves
-parent or student records through the member API.
+Sets the welcome name for the logged-in account, and saves parent or student
+records through the member API.
 */
 
-// Boot the portal shell and set the welcome name for a real member login.
+// Family page boot: credits modal and welcome name. Dashboard Portal is not on this page.
 document.addEventListener("DOMContentLoaded", function () {
   var memberId = window.globalMemberId;
   if (!memberId) {
@@ -12,13 +12,19 @@ document.addEventListener("DOMContentLoaded", function () {
     return;
   }
 
-  new Portal({
-    accountEmail: window.globalAccountEmail || "",
-    memberId: memberId,
-    typeBApiBaseURL: window.BDC_API.communication,
-    apiBaseURL: window.BDC_API.member,
-  });
-  new checkMember(memberId);
+  // portal_new_ui.js is not loaded here, and this page has no dashboard shell.
+  if (typeof Portal === "function" && document.querySelector(".portal-info-wrapper")) {
+    new Portal({
+      accountEmail: window.globalAccountEmail || "",
+      memberId: memberId,
+      typeBApiBaseURL: window.BDC_API.communication,
+      apiBaseURL: window.BDC_API.member,
+    });
+  }
+  // check-member.js and its status fields live on the dashboard, not this page.
+  if (typeof checkMember === "function" && document.getElementById("exists_in_memberstack")) {
+    new checkMember(memberId);
+  }
   Utils.handleBergenCreditsModal(memberId);
 
   // Welcome from Memberstack only for real logins — not admin peek
