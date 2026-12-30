@@ -1818,6 +1818,11 @@ class classDetailsStripe extends parentLogin {
           ); // Remove red from others
 
         label.classList.add("class-time-with-brown-white-style"); // Make selected red
+        $this.updateCheckOutData({
+          timingText: time.timing_text,
+          levelName: time.levelName,
+          classUniqueId: time.classId
+        });
         // Hide payment methods if account type is student
         if ($this.accountType === "student") {
           paymentMethodsDiv.classList.add("hide");
@@ -3617,6 +3622,24 @@ class classDetailsStripe extends parentLogin {
       }
     }
     localStorage.setItem("checkOutData", JSON.stringify(checkoutData));
+    this.persistSemesterCart();
+  }
+
+  // Keeps the latest semester checkout available for the header cart.
+  // checkOutData is still the active checkout and can be replaced by summer.
+  persistSemesterCart() {
+    try {
+      var raw = localStorage.getItem("checkOutData");
+      if (!raw) return;
+      var data = JSON.parse(raw);
+      if (!data || !data.levelId) return;
+      data.cartType = "semester";
+      data.checkoutPath = window.location.pathname;
+      if (!data.createdOn) data.createdOn = new Date().toISOString();
+      localStorage.setItem("semesterCartData", JSON.stringify(data));
+    } catch (e) {
+      console.warn("Failed to save semester cart:", e);
+    }
   }
 
   // Clear stale per-checkout localStorage when the user returns to this page
@@ -3634,6 +3657,7 @@ class classDetailsStripe extends parentLogin {
       if (cameFromConfirmation && !isCancelReturn) {
         localStorage.removeItem("checkOutData");
         localStorage.removeItem("checkOutBasicData");
+        localStorage.removeItem("semesterCartData");
       }
     } catch (e) {
       console.warn("Failed to clear stale checkout localStorage:", e);
@@ -3653,6 +3677,7 @@ class classDetailsStripe extends parentLogin {
       delete data.selectedProgram;
       delete data.selectedBriefs;
       localStorage.setItem("checkOutData", JSON.stringify(data));
+      this.persistSemesterCart();
     } catch (e) {
       console.warn("Failed to clear addon/brief selections from checkOutData:", e);
     }

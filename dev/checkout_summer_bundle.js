@@ -125,8 +125,26 @@ class CheckOutWebflow {
 				};
 			}
 			localStorage.setItem('checkOutData', JSON.stringify(checkoutData));
+			this.persistSummerCart();
 		} catch (e) {
 			console.warn('Failed to merge checkOutData:', e);
+		}
+	}
+
+	// Keeps the latest summer checkout available for the header cart.
+	// checkOutData is still the active checkout and can be replaced by semester.
+	persistSummerCart() {
+		try {
+			var raw = localStorage.getItem('checkOutData');
+			if (!raw) return;
+			var data = JSON.parse(raw);
+			if (!data || data.levelId || !(data.programId || data.summerSessionId || data.label)) return;
+			data.cartType = 'summer';
+			data.checkoutPath = window.location.pathname;
+			if (!data.createdOn) data.createdOn = new Date().toISOString();
+			localStorage.setItem('summerCartData', JSON.stringify(data));
+		} catch (e) {
+			console.warn('Failed to save summer cart:', e);
 		}
 	}
 
@@ -145,6 +163,7 @@ class CheckOutWebflow {
 			if (cameFromConfirmation && !isCancelReturn) {
 				localStorage.removeItem("checkOutData");
 				localStorage.removeItem("checkOutBasicData");
+				localStorage.removeItem("summerCartData");
 			}
 		} catch (e) {
 			console.warn("Failed to clear stale checkout localStorage:", e);
@@ -222,6 +241,20 @@ class CheckOutWebflow {
 			// Session pick is real user intent. The program price does not change.
 			$this._upsellInteracted = true;
 			$this.updateLocation(sessionProData);
+			var sessionTitle = sessionProData.displaySessionName
+				|| (sessionProData.parentSummerSessionId != null && sessionProData.parentSessionName
+					? sessionProData.parentSessionName
+					: sessionProData.summerSessionName)
+				|| '';
+			sessionTitle = String(sessionTitle);
+			var arrowAt = sessionTitle.search(/\s*→\s*/);
+			if (arrowAt > 0) sessionTitle = sessionTitle.slice(0, arrowAt).trim();
+			$this.updateCheckOutData({
+				summerSessionId: sessionProData.summerSessionId,
+				sessionName: sessionTitle,
+				sessionStartDate: sessionProData.startDate,
+				sessionEndDate: sessionProData.endDate
+			});
 
 		});
 		coreProductContainer.addEventListener('click', function (event) {
@@ -1294,7 +1327,11 @@ class CheckOutWebflow {
 
 						//Storing data in local storage
 						data.checkoutData = responseText
+						data.createdOn = new Date().toISOString();
+						data.checkoutPath = window.location.pathname;
+						data.cartType = "summer";
 						localStorage.setItem("checkOutData", JSON.stringify(data));
+						$this.persistSummerCart();
 
 						resetProcessingBtn();
 						resolve(true);
@@ -1344,6 +1381,7 @@ class CheckOutWebflow {
 		}
 		checkOutData.updateData = data
 		localStorage.setItem("checkOutData", JSON.stringify(checkOutData));
+		this.persistSummerCart();
 		
 		var $this = this;
 		bdcFetch(`${window.BDC_API.paymentCheckout}checkoutUrlForStandard`, {
@@ -1809,6 +1847,7 @@ class CheckOutWebflow {
 			delete data.selectedProgram;
 			delete data.selectedBriefs;
 			localStorage.setItem('checkOutData', JSON.stringify(data));
+			this.persistSummerCart();
 		} catch (e) {
 			console.warn('Failed to clear addon/brief selections from checkOutData:', e);
 		}
