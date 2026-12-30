@@ -4,7 +4,7 @@ Purpose: Manages class detail page for bundle purchases with Stripe payment proc
 
 Brief Logic: Checks if program is a bundle and determines checkout flow (Normal, Pre-Registration-Info, Pre-Registration-Soon, or Bundle-Purchase). Fetches class details, handles location and session selection, manages supplementary programs and briefs, calculates pricing with discounts, and processes payment through Stripe.
 
-Are there any dependent JS files: Yes, Utils.js
+Are there any dependent JS files: Yes, Utils.js and bdc-auth.js (early student profiles, optional)
 Utils.js provides common functionality for modal management, credit data fetching, and API calls.
 
 
@@ -463,6 +463,9 @@ class classDetailsStripe extends parentLogin {
       });
 
     this.$isCheckoutFlow = isBundle;
+    if (window.BDCAuth && window.BDCAuth.rememberPreRegistration) {
+      window.BDCAuth.rememberPreRegistration(this.$isBundlePreRegistration);
+    }
 
     // Only one block is visible per state:
     //  Pre-Registration-Soon -> pre-registration-soon (hide pre-registration + registration)
@@ -787,10 +790,19 @@ class classDetailsStripe extends parentLogin {
       return this._checkoutStudentProfilesPromise;
     }
     var $this = this;
-    this._checkoutStudentProfilesPromise = this.fetchData(
-      this.getCheckoutStudentProfilesEndpoint(),
-      this.getCheckoutStudentProfilesBaseUrl()
-    ).then(function (response) {
+    var auth = window.BDCAuth;
+    // bdc-auth.js preloads the full list; the pre-registration filter always goes to the API
+    var request = auth && auth.loadCheckoutProfiles && !this.$isBundlePreRegistration
+      ? auth.loadCheckoutProfiles(this.webflowMemberId, function (fresh) {
+          $this._checkoutStudentProfilesPromise = Promise.resolve($this.normalizeCheckoutStudentProfiles(fresh));
+          $this.updateOldStudentList();
+          $this.renderCheckoutStudentProfileCards();
+        })
+      : this.fetchData(
+          this.getCheckoutStudentProfilesEndpoint(),
+          this.getCheckoutStudentProfilesBaseUrl()
+        );
+    this._checkoutStudentProfilesPromise = request.then(function (response) {
       return $this.normalizeCheckoutStudentProfiles(response);
     }).catch(function (error) {
       $this._checkoutStudentProfilesPromise = null;

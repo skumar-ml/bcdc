@@ -4,7 +4,7 @@ Purpose: Full checkout experience for summer bundle programs with session select
 
 Brief Logic: Fetches summer session data and supplementary programs from API. Displays session list with checkboxes, handles location selection, manages supplementary program selection, calculates totals with discounts, and processes payment through Stripe checkout URL.
 
-Are there any dependent JS files: No
+Are there any dependent JS files: bdc-auth.js (early student profiles, optional)
 
 */
 
@@ -452,14 +452,21 @@ class CheckOutWebflow {
 			return this._checkoutStudentProfilesPromise;
 		}
 		var $this = this;
-		this._checkoutStudentProfilesPromise = this.fetchData(
-			"getCheckoutStudentProfiles/" + this.memberData.memberId,
-			this.getCheckoutStudentProfilesBaseUrl()
-		).then(function (response) {
+		var auth = window.BDCAuth;
+		// Reuse the request bdc-auth.js started in <head>; older bdc-auth falls back
+		var request = auth && auth.loadCheckoutProfiles
+			? auth.loadCheckoutProfiles(this.memberData.memberId, function (fresh) {
+				$this._checkoutStudentProfilesPromise = Promise.resolve($this.normalizeCheckoutStudentProfiles(fresh));
+				$this.updateOldStudentList();
+				$this.renderCheckoutStudentProfileCards();
+			})
+			: this.fetchData(
+				"getCheckoutStudentProfiles/" + this.memberData.memberId,
+				this.getCheckoutStudentProfilesBaseUrl()
+			);
+		// A failure stays shared too: this runs once per page and starts before sessions load
+		this._checkoutStudentProfilesPromise = request.then(function (response) {
 			return $this.normalizeCheckoutStudentProfiles(response);
-		}).catch(function (error) {
-			$this._checkoutStudentProfilesPromise = null;
-			throw error;
 		});
 		return this._checkoutStudentProfilesPromise;
 	}
@@ -1564,6 +1571,14 @@ class CheckOutWebflow {
 
 			if (form.valid()) {
 				$this.storeBasicData();
+				// Catalog price has to be in before checkoutUrlForSummer.
+				if ($this._summerCatalogReady) {
+					try {
+						await $this._summerCatalogReady;
+					} catch (e) {
+						return;
+					}
+				}
 				var eligible = true;
 				if ($this.memberData.programId == '101') {
 					next_page_1.innerHTML = 'Processing'
@@ -1651,6 +1666,16 @@ class CheckOutWebflow {
 					var originalLabel = coupon_code_button.innerHTML;
 					coupon_code_button.innerHTML = 'Processing...';
 					coupon_code_button.style.pointerEvents = 'none';
+					// Same catalog-price wait as Next, in case the coupon is used first.
+					if ($this._summerCatalogReady) {
+						try {
+							await $this._summerCatalogReady;
+						} catch (e) {
+							coupon_code_button.innerHTML = originalLabel;
+							coupon_code_button.style.pointerEvents = 'auto';
+							return;
+						}
+					}
 					var stripeInitSuccess = await $this.initializeStripePayment();
 					coupon_code_button.innerHTML = originalLabel;
 					coupon_code_button.style.pointerEvents = 'auto';
@@ -2231,27 +2256,34 @@ class CheckOutWebflow {
 			// loader icon code
 			var spinner = document.getElementById('half-circle-spinner');
 			spinner.style.display = 'block';
-			// API call
-			const data = await this.fetchData('getSummerSessionDetails/' + this.memberData.memberId + '/' + this.memberData.programId);
-			// Paint Mongo catalog over the Webflow CMS $1,800 (or whatever is baked in).
-			this.applySummerCatalogPrices(data);
-			// Display summer session
-			this.displaySessionsData(data)
-			this.setupLocationContainerSelection();
-			// Setup back button for browser and stripe checkout page
-			this.resetClassSelectionSubmitButton();
-			this.resetPaymentCheckoutButtons();
-			this.setUpBackButtonTab();
-			this.attachChromeBackRefreshHandler();
-			// Update basic data
+			// Signed-in parents land on Student Details, so paint that list first.
+			this.loadCheckoutStudentProfiles().catch(function () {});
 			this.updateBasicData();
-			// Dropdown and Choose Student cards share one getCheckoutStudentProfiles call.
-			this.updateOldStudentList();
-			// Loader stays visible until the shared profiles request paints the cards.
-			await this.renderCheckoutStudentProfileCards();
-			this._bindCreateStudentContainerClick();
-			// Hide spinner 
-			spinner.style.display = 'none';
+			var $this = this;
+			var studentReady = (async function () {
+				// Dropdown and Choose Student cards share one getCheckoutStudentProfiles call.
+				$this.updateOldStudentList();
+				await $this.renderCheckoutStudentProfileCards();
+				$this._bindCreateStudentContainerClick();
+				// Hide the overlay once the student picker is on screen.
+				if (spinner) spinner.style.display = 'none';
+			})();
+			// Sessions and catalog price stay required before Next can start checkout.
+			this._summerCatalogReady = (async function () {
+				const data = await $this.fetchData('getSummerSessionDetails/' + $this.memberData.memberId + '/' + $this.memberData.programId);
+				// Paint Mongo catalog over the Webflow CMS $1,800 (or whatever is baked in).
+				$this.applySummerCatalogPrices(data);
+				// Display summer session
+				$this.displaySessionsData(data);
+				$this.setupLocationContainerSelection();
+				// Setup back button for browser and stripe checkout page
+				$this.resetClassSelectionSubmitButton();
+				$this.resetPaymentCheckoutButtons();
+				$this.setUpBackButtonTab();
+				$this.attachChromeBackRefreshHandler();
+			})();
+			await this._summerCatalogReady;
+			await studentReady;
 		} catch (error) {
 			console.error('Error rendering random number:', error);
 		}
