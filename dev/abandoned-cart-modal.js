@@ -104,9 +104,9 @@ class AbandonedCartModal {
       console.error("Error displaying cart menu:", e);
     }
 
-    var parsedCartData = $this.readStoredCart("checkOutData");
-    if (parsedCartData?.createdOn && parsedCartData?.levelId && is_selling_started) {
-      $this.checkAndDisplayModals(parsedCartData).then(() => {
+    var popupData = $this.getPopupCheckoutData();
+    if (popupData?.createdOn && popupData?.levelId && is_selling_started) {
+      $this.checkAndDisplayModals(popupData).then(() => {
         $this.openModal();
         $this.addLinkTOViewCartBtn();
       }).catch((error) => {
@@ -131,9 +131,9 @@ class AbandonedCartModal {
           }
         }
         $this.displayCartMenuData();
-        // Keep the previous popup on top-level checkOutData fields.
-        if ((!cartData || !is_selling_started) && data?.createdOn) {
-          return $this.checkAndDisplayModals(data);
+        var fetchedPopupData = $this.getPopupCheckoutData(data);
+        if ((!cartData || !is_selling_started) && fetchedPopupData?.createdOn) {
+          return $this.checkAndDisplayModals(fetchedPopupData);
         }
       }).then((result) => {
         if (!result) return;
@@ -231,13 +231,10 @@ class AbandonedCartModal {
   // Adds cart URL link to the view cart button based on stored cart data
   addLinkTOViewCartBtn() {
     const viewCartBtn = document.getElementById("view-cart-btn");
-    const parsedCartData = this.readStoredCart("checkOutData");
+    const parsedCartData = this.getPopupCheckoutData();
     if (viewCartBtn && parsedCartData?.levelId) {
-        // Convert levelId to lower case and replace spaces with hyphens
-        const baseUrl = window.location.origin;
         const levelId = String(parsedCartData.levelId).toLowerCase().replace(/\s+/g, '-');
-        var cart_url = `${baseUrl}/programs/level-${levelId}?returnType=back`;
-        viewCartBtn.href = cart_url;
+        viewCartBtn.href = `${window.location.origin}/programs/level-${levelId}?returnType=back`;
     }
     // Add event listener to viewCartBtn
   }
@@ -283,6 +280,14 @@ class AbandonedCartModal {
 
   isSemesterCart(data) {
     return !!(data && data.levelId && (data.firstName || data.studentName));
+  }
+
+  getPopupCheckoutData(source) {
+    var data = source && typeof source === "object" ? source : this.readStoredCart("checkOutData");
+    if (this.isSemesterCart(data)) return data;
+    var semester = data?.semesterCart;
+    if (!this.isSemesterCart(semester)) return null;
+    return Object.assign({}, semester, { createdOn: data.createdOn || semester.createdOn });
   }
 
   isValidHeaderCart(cart, type) {
@@ -560,13 +565,8 @@ class AbandonedCartModal {
         if (!renderedNewCart) console.error("No elements found with data-cart-menu attributes.");
         return;
     }
-    const checkOutData = this.readStoredCart("checkOutData");
+    const checkOutData = this.getPopupCheckoutData();
     if (!checkOutData) {
-        noRecordsDivs.forEach(div => div.style.display = "block");
-        cartDataDivs.forEach(div => div.style.display = "none");
-        return;
-    }
-    if (!(checkOutData.firstName || checkOutData.studentName) || !checkOutData.levelId) {
         noRecordsDivs.forEach(div => div.style.display = "block");
         cartDataDivs.forEach(div => div.style.display = "none");
         return;
