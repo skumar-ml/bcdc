@@ -12,6 +12,7 @@ class TrialClassDetails {
     currentPage = 0;
     limit = 5; // Number of appointment types per page
     totalAppointmentTypes = 0;
+    showPastClasses = false;
     currentStudentsList = [];
     // Local variable to track attendance changes
     localAttendanceChanges = new Map(); // Map<studentId, boolean>
@@ -26,6 +27,15 @@ class TrialClassDetails {
      */
     constructor(data) {
         this.data = data;
+        // Admin peek: URL family wins over Memberstack session id
+        if (window.BdcPortalPeek && typeof window.BdcPortalPeek.applyPeekMemberIdToData === "function") {
+            window.BdcPortalPeek.applyPeekMemberIdToData(this.data);
+        } else {
+            try {
+                var peekId = new URLSearchParams(window.location.search).get("testMemberId");
+                if (peekId) this.data.memberId = peekId;
+            } catch (e) { /* keep embed memberId */ }
+        }
         this.noRecordDiv = document.querySelector('.no-record-div');
         this.appointmentTypeListDiv = document.querySelector('[data-trial-class-details="appointmentTypeList"]');
         this.studentListDiv = document.querySelector('[data-trial-class-details="trialClassStudentList"]');
@@ -55,10 +65,11 @@ class TrialClassDetails {
 
             if (data.data && data.data.length > 0) {
                 this.totalAppointmentTypes = data.count || data.data.length;
-                this.displayAppointmentTypes(data.data);
+                const sorted = this.sortAppointmentTypesByDateAscending(data.data);
+                this.displayAppointmentTypes(sorted);
                 this.displayPagination();
                 // Select first appointment type by default
-                this.selectAppointmentType(data.data[0]);
+                this.selectAppointmentType(sorted[0]);
             } else {
                 this.showNoRecordsMessage('No trial class appointments found');
             }
@@ -79,9 +90,10 @@ class TrialClassDetails {
      */
     async fetchTrialClassDetails(offset = 0, limit = 5) {
         try {
-            const url = `${this.data.apiBaseURL}getTrialClassDetails/${this.data.memberId}?offset=${offset}&limit=${limit}`;
+            const pastclasses = this.showPastClasses ? 1 : 0;
+            const url = `${this.data.apiBaseURL}getTrialClassDetails/${this.data.memberId}?offset=${offset}&limit=${limit}&pastclasses=${pastclasses}`;
 
-            const response = await fetch(url, {
+            const response = await bdcFetch(url, {
                 method: 'GET',
                 headers: {
                     'Content-Type': 'application/json'
@@ -101,6 +113,25 @@ class TrialClassDetails {
     }
 
     /**
+     * Sorts appointment types by scheduled date/time ascending (earliest first).
+     * @param {Array} appointmentTypes
+     * @returns {Array}
+     */
+    sortAppointmentTypesByDateAscending(appointmentTypes) {
+        if (!appointmentTypes || appointmentTypes.length === 0) {
+            return appointmentTypes || [];
+        }
+        return [...appointmentTypes].sort((a, b) => {
+            const scheduledTimestampA = Date.parse(`${a.scheduledDate} ${a.scheduledTime || ''}`);
+            const scheduledTimestampB = Date.parse(`${b.scheduledDate} ${b.scheduledTime || ''}`);
+            // Keep malformed dates at the end instead of top.
+            const normalizedTimestampA = Number.isNaN(scheduledTimestampA) ? Number.POSITIVE_INFINITY : scheduledTimestampA;
+            const normalizedTimestampB = Number.isNaN(scheduledTimestampB) ? Number.POSITIVE_INFINITY : scheduledTimestampB;
+            return normalizedTimestampA - normalizedTimestampB;
+        });
+    }
+
+    /**
      * Updates trial class notes and attendance via POST API
      * @param {Object} data - Object containing memberId, notes (optional), trialClassId (optional), trialClassAttendance (optional)
      * @returns {Promise<boolean>} Promise resolving to success status
@@ -116,7 +147,7 @@ class TrialClassDetails {
                 data: data
             });
 
-            const response = await fetch(url, {
+            const response = await bdcFetch(url, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json'
@@ -877,10 +908,11 @@ class TrialClassDetails {
             const data = await this.fetchTrialClassDetails(this.currentPage * this.limit, this.limit);
 
             if (data.data && data.data.length > 0) {
-                this.displayAppointmentTypes(data.data);
+                const sorted = this.sortAppointmentTypesByDateAscending(data.data);
+                this.displayAppointmentTypes(sorted);
                 this.displayPagination();
                 // Select first appointment type on the new page
-                this.selectAppointmentType(data.data[0]);
+                this.selectAppointmentType(sorted[0]);
             } else {
                 this.showNoRecordsMessage('No appointment types found on this page');
             }
@@ -1022,6 +1054,87 @@ class TrialClassDetails {
         if (markAttendanceButton) {
             markAttendanceButton.style.display = 'none';
         }
+
+        // Initialize past/upcoming classes toggle:
+        // Handles UI interaction, updates `showPastClasses`, resets pagination,
+        // and re-renders the list based on the selected filter.
+        this.setupPastClassesToggle();
+    }
+
+      /**
+     * Sets up the "past classes" toggle (`.trial-class_toogle` / `#tc_attendance_radio`).
+     * Handles wrapper and radio interactions, keeps UI and accessibility state in sync,
+     * and refetches data when toggled.
+     */
+    setupPastClassesToggle() {
+        const toggleWrapper = document.querySelector('.trial-class_toogle');
+        if (!toggleWrapper) {
+            return;
+        }
+
+        // `#tc_attendance_radio` id that is the radio input element
+        const pastClassesRadioEl = document.getElementById('tc_attendance_radio');
+        const pastClassesRadio =
+            (pastClassesRadioEl
+                ? pastClassesRadioEl.tagName === 'INPUT'
+                    ? pastClassesRadioEl
+                    : pastClassesRadioEl.querySelector('input[type="radio"]')
+                : null) || toggleWrapper.querySelector('input[type="radio"]');
+        if (!pastClassesRadio || pastClassesRadio.tagName !== 'INPUT') {
+            return;
+        }
+
+        // Sync UI state (styles, checked state, and accessibility attributes)
+        const updateToggleUI = () => {
+            toggleWrapper.classList.remove('selected-border-red', 'not-selected-white');
+            toggleWrapper.classList.add(this.showPastClasses ? 'selected-border-red' : 'not-selected-white');
+            const nextChecked = !!this.showPastClasses;
+
+            pastClassesRadio.checked = nextChecked;
+            if (nextChecked) {
+                pastClassesRadio.setAttribute('checked', 'checked');
+            } else {
+                pastClassesRadio.removeAttribute('checked');
+            }
+            pastClassesRadio.setAttribute('aria-checked', nextChecked ? 'true' : 'false');
+            const radioLabel = pastClassesRadio.closest('label');
+            if (radioLabel) {
+                radioLabel.classList.toggle('w--redirected-checked', nextChecked);
+            }
+
+        // Dispatch a change event so external listeners can react to the updated toggle/UI state.
+            pastClassesRadio.dispatchEvent(new Event('change', { bubbles: true }));
+        };
+
+        // Flip filter, re-render the list, then sync UI again after async render completes.
+        const toggleSelection = async (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            this.showPastClasses = !this.showPastClasses;
+            updateToggleUI();
+            this.currentPage = 0;
+            await this.render();
+            updateToggleUI();
+        };
+
+    // Initialize UI state before any user interaction.
+        updateToggleUI();
+        // Clicks on wrapper padding (not on the input) still toggle; radio clicks are handled separately.
+        toggleWrapper.addEventListener('click', async (event) => {
+            if (event.target === pastClassesRadio) return;
+            await toggleSelection(event);
+        });
+
+        // Suppress native radio focus/selection so we fully control checked state via `toggleSelection`.
+        pastClassesRadio.addEventListener('mousedown', (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+        });
+
+        // Direct clicks on the radio input run the same toggle path as wrapper clicks.
+        pastClassesRadio.addEventListener('click', async (event) => {
+            await toggleSelection(event);
+        });
     }
     showModal(modal) {
         if (modal) {

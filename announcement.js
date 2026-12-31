@@ -39,6 +39,15 @@ Are there any dependent JS files: No
              */
             constructor(data) {
                 this.data = data;
+                // Admin peek: load announcements for the URL family, not Memberstack's logged-in id
+                if (window.BdcPortalPeek && typeof window.BdcPortalPeek.applyPeekMemberIdToData === "function") {
+                    window.BdcPortalPeek.applyPeekMemberIdToData(this.data);
+                } else {
+                    try {
+                        var peekId = new URLSearchParams(window.location.search).get("testMemberId");
+                        if (peekId) this.data.memberId = peekId;
+                    } catch (e) { /* keep embed memberId */ }
+                }
                 this.$selectedEmailId = data.accountEmail;
                 
                 // Check if testMemberId is present in URL parameters
@@ -166,7 +175,7 @@ Are there any dependent JS files: No
              */
             async fetchData() {
                 try {
-                    const response = await fetch(`${this.data.apiBaseURL}getAnnouncement/${this.data.memberId}`);
+                    const response = await bdcFetch(`${this.data.apiBaseURL}getAnnouncement/${this.data.memberId}`);
                     if (!response.ok) throw new Error('Network response was not ok');
 
                     const apiData = await response.json();
@@ -511,7 +520,7 @@ Are there any dependent JS files: No
              */
             async markAsRead(oid, isRead) {
                 try {
-                    await fetch(`${this.data.apiBaseURL}isReadAnnouncement`, {
+                    await bdcFetch(`${this.data.apiBaseURL}isReadAnnouncement`, {
                         method: 'POST',
                         headers: {
                             'Content-Type': 'application/json'
@@ -540,7 +549,7 @@ Are there any dependent JS files: No
 
                 // Update server state
                 try {
-                    await fetch(`${this.data.apiBaseURL}isReadAnnouncement`, {
+                    await bdcFetch(`${this.data.apiBaseURL}isReadAnnouncement`, {
                         method: 'POST',
                         headers: {
                             'Content-Type': 'application/json'

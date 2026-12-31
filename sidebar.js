@@ -11,103 +11,119 @@ class Sidebar {
   // Initializes the Sidebar instance
   constructor(data) {
     this.data = data;
+    // Admin peek: keep sidebar APIs on the URL family, not Memberstack's logged-in id
+    if (window.BdcPortalPeek && typeof window.BdcPortalPeek.applyPeekMemberIdToData === "function") {
+      window.BdcPortalPeek.applyPeekMemberIdToData(this.data);
+    } else {
+      try {
+        var peekId = new URLSearchParams(window.location.search).get("testMemberId");
+        if (peekId) this.data.memberId = peekId;
+      } catch (e) { /* keep embed memberId */ }
+    }
     this.init();
     this.updateAllPortalLinks();
     // update count in sidebar
     this.fetchAnnouncements();
   }
-  // Fetches data from the specified API endpoint
-  async fetchData(endPoint) {
+  // Fetches portal detail from the portal API gateway
+  async fetchPortalDetail() {
+    if (window.__portalGetPortalDetailResponse) {
+      return window.__portalGetPortalDetailResponse;
+    }
+    const portalBaseUrl = this.data.apiBaseURL || window.__portalApiBaseURL;
+    if (!portalBaseUrl) return null;
     try {
-      const response = await fetch(
-        `${this.data.baseUrl}${endPoint}/${this.data.memberId}`
-      );
+      const url = `${portalBaseUrl}getPortalDetail/${this.data.memberId}`;
+      // Join Portal's in-flight call when utils.js installed the page cache
+      if (typeof window.bdcSharedJsonGet === "function") {
+        const result = await window.bdcSharedJsonGet(url);
+        if (!result.ok) throw new Error("Network response was not ok");
+        return result.data;
+      }
+      const response = await bdcFetch(url);
       if (!response.ok) throw new Error("Network response was not ok");
-
-      const apiData = await response.json();
-      return apiData;
+      return response.json();
     } catch (error) {
-      console.error("Fetch error:", error);
+      console.error("Fetch portal detail error:", error);
+      return null;
     }
   }
   // Initializes sidebar access checks
   init() {
-    // add condition url doesn't contain "members"
-    if (!window.location.href.includes("dashboard")) {
-      this.checkReferralsAccess();
-    } else if (!window.location.href.includes("dashboard")) {
-      this.checkOtherAccess();
-    }
+    this.checkReferralsAccess();
+  }
+  // Skips refunded sessions from referral access
+  sessionQualifiesForReferral(session) {
+    if (!session || session.isRefunded) return false;
+    const hasClassDetail = session?.classDetail && Object.keys(session.classDetail).length > 0;
+    const hasSummerProgram = session?.summerProgramDetail && Object.keys(session.summerProgramDetail).length > 0;
+    return hasClassDetail || hasSummerProgram;
+  }
+  // Returns true when a student has a non-refunded current or future paid session
+  studentHasReferralAccess(studentData) {
+    const hasCurrentSession = Array.isArray(studentData?.currentSession) &&
+      studentData.currentSession.some((session) => this.sessionQualifiesForReferral(session));
+    const hasFutureSession = Array.isArray(studentData?.futureSession) &&
+      studentData.futureSession.some((session) => this.sessionQualifiesForReferral(session));
+    return hasCurrentSession || hasFutureSession;
+  }
+  // Shows or hides referral links in the sidebar
+  setReferralsLinksVisibility(visible) {
+    document.querySelectorAll('[sidebar-menu="referrals"]').forEach((referralsLink) => {
+      referralsLink.style.display = visible ? "flex" : "none";
+    });
   }
   // Checks and controls access to referral links
   checkReferralsAccess() {
-    // get hasReferralSession localstorage data and check for date should be > 1 hours and hasCurrentSession should false
-    const hasReferralSession = JSON.parse(
-      localStorage.getItem("hasReferralSession")
-    );
-    const currentDateTime = new Date().toISOString();
+    const cachedSession = this.getReferralSessionCache();
     const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000).toISOString();
     if (
-      hasReferralSession &&
-      hasReferralSession.hasCurrentSession &&
-      hasReferralSession.memberId === this.data.memberId &&
-      new Date(hasReferralSession.currentDateTime) > new Date(oneHourAgo)
+      cachedSession &&
+      cachedSession.hasCurrentSession &&
+      cachedSession.memberId === this.data.memberId &&
+      new Date(cachedSession.currentDateTime) > new Date(oneHourAgo)
     ) {
-      // if hasReferralSession is true and currentDateTime is less than 1 hour then show referrals links
-      const referralsLinks = document.querySelectorAll(
-        '[sidebar-menu="referrals"]'
-      );
-      referralsLinks.forEach((referralsLink) => {
-        referralsLink.style.display = "flex";
-      });
-    } else {
-      const referralsLinks = document.querySelectorAll(
-        '[sidebar-menu="referrals"]'
-      );
-      this.fetchData("getPortalDetail").then((data) => {
-        if (data) {
-          const currentDateTime = new Date().toISOString();
-          if (Array.isArray(data) && data.length > 0) {
-            let hasCurrentSession = false;
-            data.forEach((studentObj) => {
-              const studentName = Object.keys(studentObj)[0];
-              const studentData = studentObj[studentName];
-              if (
-                studentData.currentSession &&
-                Array.isArray(studentData.currentSession) &&
-                studentData.currentSession.length > 0
-              ) {
-                hasCurrentSession = true;
-                // add in local storage hasCurrentSession and current date time json
-                
-                localStorage.setItem(
-                  "hasReferralSession",
-                  JSON.stringify({ hasCurrentSession, currentDateTime, memberId: this.data.memberId })
-                );
-              }
-            });
-            referralsLinks.forEach((referralsLink) => {
-              referralsLink.style.display = hasCurrentSession ? "flex" : "none";
-            });
-            if (!hasCurrentSession) {
-                localStorage.setItem(
-                  "hasReferralSession",
-                  JSON.stringify({ hasCurrentSession, currentDateTime })
-                );
-            }
-          } else {
-            referralsLinks.forEach((referralsLink) => {
-              referralsLink.style.display = "none";
-            });
-          }
-        } else {
-          if (referralsLinks.length > 0) {
-            referralsLinks.forEach((referralsLink) => {
-              referralsLink.style.display = "none";
-            });
-          }
+      this.setReferralsLinksVisibility(true);
+      return;
+    }
+
+    // Stay hidden until API confirms current or future enrollment
+    this.setReferralsLinksVisibility(false);
+
+    this.fetchPortalDetail().then((data) => {
+      const currentDateTime = new Date().toISOString();
+      if (!data || data === "No data Found" || !Array.isArray(data) || data.length === 0) {
+        this.setReferralsLinksVisibility(false);
+        localStorage.setItem(
+          "hasReferralSession",
+          JSON.stringify({ hasCurrentSession: false, currentDateTime, memberId: this.data.memberId })
+        );
+        return;
+      }
+
+      let hasReferralAccess = false;
+      data.forEach((studentObj) => {
+        const studentName = Object.keys(studentObj)[0];
+        const studentData = studentObj[studentName];
+        if (this.studentHasReferralAccess(studentData)) {
+          hasReferralAccess = true;
         }
       });
+
+      this.setReferralsLinksVisibility(hasReferralAccess);
+      localStorage.setItem(
+        "hasReferralSession",
+        JSON.stringify({ hasCurrentSession: hasReferralAccess, currentDateTime, memberId: this.data.memberId })
+      );
+    });
+  }
+  // Reads referral access cache from localStorage
+  getReferralSessionCache() {
+    try {
+      const cached = localStorage.getItem("hasReferralSession");
+      return cached ? JSON.parse(cached) : null;
+    } catch (error) {
+      return null;
     }
   }
   // Updates all portal links with test parameters if present
@@ -116,7 +132,8 @@ class Sidebar {
     const testMemberId = urlParams.get('testMemberId');
     const testAccountEmail = urlParams.get('testAccountEmail');
     const testAccountType = urlParams.get('testAccountType');
-    if(!testMemberId && !testAccountEmail && !testAccountType){
+    const peekToken = urlParams.get('peekToken');
+    if(!testMemberId && !testAccountEmail && !testAccountType && !peekToken){
       return;
     }
     const allPortalLinks = document.querySelectorAll('a[href*="/portal/"]');
@@ -136,13 +153,16 @@ class Sidebar {
           const url = new URL(currentHref, window.location.origin);
           
           // Add or update testMemberId parameter
-          url.searchParams.set('testMemberId', testMemberId);
+          if (testMemberId) url.searchParams.set('testMemberId', testMemberId);
           
           // Add or update testAccountEmail parameter
-          url.searchParams.set('testAccountEmail', testAccountEmail);
+          if (testAccountEmail) url.searchParams.set('testAccountEmail', testAccountEmail);
           
           // Add or update testAccountType parameter
-          url.searchParams.set('testAccountType', testAccountType);
+          if (testAccountType) url.searchParams.set('testAccountType', testAccountType);
+
+          // Keep Admin peek session on in-portal navigation
+          if (peekToken) url.searchParams.set('peekToken', peekToken);
           
           // Update the link
           link.setAttribute('href', url.pathname + url.search);
@@ -155,19 +175,35 @@ class Sidebar {
 
   // Fetches announcements and updates the count
   async fetchAnnouncements() {
-      const response = await fetch(
-          `${this.data.bTypeApiBaseURL}getAnnouncement/${this.data.memberId}`
-      );
-      if (!response.ok) {
+      const url = `${this.data.bTypeApiBaseURL}getAnnouncement/${this.data.memberId}`;
+      try {
+          let data;
+          if (typeof window.bdcSharedJsonGet === "function") {
+              const result = await window.bdcSharedJsonGet(url);
+              if (!result.ok) {
+                  return [];
+              }
+              data = result.data;
+          } else {
+              const response = await bdcFetch(url);
+              if (!response.ok) {
+                  return [];
+              }
+              data = await response.json();
+          }
+          this.updateAnnouncement(data);
+          return data;
+      } catch (error) {
+          console.error("Fetch announcements error:", error);
           return [];
       }
-      const data = await response.json();
-      this.updateAnnouncement(data);
-      return data;
   }
   // Updates the announcement count badge in the sidebar
   updateAnnouncement(announcementData) {
-      const announcementLength = announcementData.announcement.filter(ann => !ann.is_read && ann.emailId === this.data.accountEmail).length;
+      const rows = announcementData && Array.isArray(announcementData.announcement)
+          ? announcementData.announcement
+          : [];
+      const announcementLength = rows.filter(ann => !ann.is_read && ann.emailId === this.data.accountEmail).length;
       const announcementDiv = document.querySelectorAll('[data-announcements="counts"]');
       if (announcementDiv) {
           announcementDiv.forEach(div => {

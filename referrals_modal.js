@@ -7,6 +7,54 @@ Brief Logic: Checks URL parameters for referral code and ID, displays modal when
 Are there any dependent JS files: No
 
 */
+
+
+// Email Validation
+function isValidEmail(email) {
+  return /^[^\s@]+@[^\s@]+\.[a-zA-Z]{2,}$/.test(email);
+}
+
+function validateEmailInput(emailInput) {
+  if (!emailInput) return;
+
+  var email = emailInput.value.trim().toLowerCase();
+  emailInput.setCustomValidity("");
+
+  if (email && !isValidEmail(email)) {
+    emailInput.setCustomValidity("Please enter a valid email address");
+  }
+}
+
+function initEmailValidation() {
+  var emailInput = document.getElementById("referral-email");
+  if (!emailInput) {
+    return;
+  }
+
+  var form = emailInput.closest("form");
+
+  emailInput.addEventListener("input", function () {
+    validateEmailInput(emailInput);
+  });
+
+  if (form) {
+    form.addEventListener("submit", function (e) {
+      validateEmailInput(emailInput);
+
+      if (!form.checkValidity()) {
+        e.preventDefault();
+        form.reportValidity();
+      }
+    });
+  }
+}
+
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", initEmailValidation);
+} else {
+  initEmailValidation();
+}
+
  class ReferralModal {
             // Initializes the ReferralModal instance
             constructor(data) {
@@ -33,7 +81,7 @@ Are there any dependent JS files: No
                 this.submitBtn = document.querySelector('[data-referral="claim-discount"]');
                 //this.spinner = document.getElementById("half-circle-spinner");
                 this.nameEl = this.referralForm.querySelector("[data-name='referral-name']");
-                this.emailEl = this.referralForm.querySelector("[data-name='referral-email']");
+                this.emailEl = document.getElementById("referral-email");
             }
 
             // Sets up event listeners for modal interactions
@@ -225,7 +273,7 @@ Are there any dependent JS files: No
 
             // Fetches referrer details and updates the display
             fetchReferrerDetails(memberId) {
-                fetch(`${this.data.memberBaseUrl}getMemberDetails/${memberId}`)
+                bdcFetch(`${this.data.memberBaseUrl}getMemberDetails/${memberId}`)
                     .then(response => response.json())
                     .then(data => {
                         if (data && data.name) {
@@ -251,6 +299,7 @@ Are there any dependent JS files: No
                 if (this.data.name && this.data.email) {
                     this.nameEl.value = this.data.name;
                     this.emailEl.value = this.data.email;
+                    this.emailEl.dispatchEvent(new Event("input", { bubbles: true }));
                 }
             }
 
@@ -279,6 +328,14 @@ Are there any dependent JS files: No
                     return;
                 }
 
+                if (this.emailEl) {
+                    validateEmailInput(this.emailEl);
+                    if (!this.emailEl.checkValidity()) {
+                        this.emailEl.reportValidity();
+                        return;
+                    }
+                }
+
                 // Disable submit button
                 if (this.submitBtn) {
                     this.submitBtn.innerHTML = "Processing...";
@@ -287,7 +344,7 @@ Are there any dependent JS files: No
 
                 try {
                     // Call API to insert referral record
-                    const response = await fetch(`${this.data.baseUrl}addReferralData`, {
+                    const response = await bdcFetch(`${this.data.baseUrl}addReferralData`, {
                         method: "POST",
                         headers: { "Content-Type": "application/json" },
                         body: JSON.stringify({
@@ -404,7 +461,7 @@ Are there any dependent JS files: No
                             memberId: existingReferralData.memberId
                         };
 
-                        const response = await fetch(`${this.data.baseUrl}addReferralData`, {
+                        const response = await bdcFetch(`${this.data.baseUrl}addReferralData`, {
                             method: "POST",
                             headers: { "Content-Type": "application/json" },
                             body: JSON.stringify(payload),

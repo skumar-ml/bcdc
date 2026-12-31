@@ -26,6 +26,7 @@ function creEl(name, className, idName) {
 	return el;
 }
 
+
 class PaymentConfirmation {
     // Initializes the class with member ID, API URL, and site URL
     constructor(webFlowMemberId, apiBaseUrl, site_url) {
@@ -40,9 +41,22 @@ class PaymentConfirmation {
         if(!this.programId || !this.sessionId){
             return false;
         }
+        // Stripe success URL has programId + transactionID; wipe checkout state
+        // here so future visits don't prefill stale student fields or cart data.
+        this._clearCheckoutLocalStorage();
         this.eventHandlerForUpSellModal();
         this.displaySupplementaryProgram();
         
+    }
+
+    // Clears per-checkout localStorage after a confirmed Stripe payment
+    _clearCheckoutLocalStorage() {
+        try {
+            localStorage.removeItem('checkOutData');
+            localStorage.removeItem('checkOutBasicData');
+        } catch (e) {
+            console.warn('Failed to clear checkout localStorage on confirmation:', e);
+        }
     }
 
     // Sets up event handlers for the upsell modal
@@ -124,7 +138,7 @@ class PaymentConfirmation {
     // Fetches data from the specified API endpoint
     async fetchData(endpoint) {
         try {
-            const response = await fetch(`${this.apiBaseUrl}${endpoint}`);
+            const response = await bdcFetch(`${this.apiBaseUrl}${endpoint}`);
             if (!response.ok) {
                 throw new Error("Network response was not ok");
             }
@@ -282,7 +296,7 @@ class PaymentConfirmation {
             "amount": parseFloat(amount*100)
         };
         // Create the POST request
-        fetch(this.apiBaseUrl+"createCheckoutUrlForSupplementary", {
+        bdcFetch(this.apiBaseUrl+"createCheckoutUrlForSupplementary", {
                 method: 'POST', // Specify the method
                 headers: {
                     'Content-Type': 'application/json' // Specify the content type

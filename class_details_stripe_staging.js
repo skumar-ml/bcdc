@@ -27,6 +27,7 @@ function creEl(name, className, idName) {
   return el;
 }
 
+
 function handleSelectedParentData(){
   try {
     // Check if selectedParentData exists in localStorage
@@ -273,6 +274,8 @@ class parentLogin {
 class classDetailsStripe extends parentLogin {
   $suppPro = [];
   $isPrevStudent = false;
+  // True after the parent picks a saved student, or restore refills one already in the family.
+  _editingExistingStudent = false;
   $selectedProgram = [];
   $oldSelectedProgram = [];
   $coreData = [];
@@ -306,6 +309,10 @@ class classDetailsStripe extends parentLogin {
     this.modal = document.getElementById("briefs-preview-modal");
     this.iframe = document.getElementById("preview-frame");
     this.closeBtn = document.getElementById("close-preview");
+    // Wipe stale checkout localStorage if the user just came back from a
+    // successful Stripe payment (referrer = /payment-confirmation). Must run
+    // before any localStorage reads so the form doesn't prefill old data.
+    this._clearStaleCheckoutAfterPayment();
     this.initializeParentLogin();
     //this.checkBundleProgram();
     this.checkBundleProgram();
@@ -553,7 +560,7 @@ class classDetailsStripe extends parentLogin {
       apiBaseUrl = baseUrl
     }
     try {
-      const response = await fetch(`${apiBaseUrl}${endpoint}`);
+      const response = await bdcFetch(`${apiBaseUrl}${endpoint}`);
       if (!response.ok) {
         throw new Error("Network response was not ok");
       }
@@ -640,6 +647,8 @@ class classDetailsStripe extends parentLogin {
       } else {
         prevStudent.value = "No";
       }
+      // Back from Stripe can restore a family student with prevStudent=No.
+      this._resolvePrevStudentValue();
 
       // match studentEmail with allBundlePrograms studentEmail and assign match bundle program as a selectedBundleProgram 
       if (this.$allBundlePrograms.length > 0) {
@@ -747,7 +756,7 @@ class classDetailsStripe extends parentLogin {
       grade: studentGrade.value,
       school: studentSchool.value,
       gender: studentGender.value,
-      prevStudent: prevStudent.value,
+      prevStudent: this._resolvePrevStudentValue(),
     };
     this.checkOldStudent(
       studentEmail.value,
@@ -778,26 +787,23 @@ class classDetailsStripe extends parentLogin {
         lastName: sLastName,
       };
       //return;
-      var xhr = new XMLHttpRequest();
       var $this = this;
-      xhr.open(
-        "POST",
-        "https://b4z5gqv2xj.execute-api.us-east-1.amazonaws.com/prod/camp/checkPreviousStudent",
-        true
-      );
-      xhr.withCredentials = false;
-      xhr.send(JSON.stringify(data));
-      xhr.onload = function () {
-        if (xhr.status == 200) {
-          let responseText = JSON.parse(xhr.responseText);
-          let isPreviousStudent = responseText.isPreviousStudent;
-          $this.$isPrevStudent = responseText.isPreviousStudent
-          $this.checkUncheckOldStudentCheckBox(isPreviousStudent, $this);
-          resolve(isPreviousStudent);
+      bdcFetch(`${window.BDC_API.reporting}checkPreviousStudent`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(data)
+      }).then(function (response) {
+        if (response.status == 200) {
+          return response.json().then(function (responseText) {
+            let isPreviousStudent = responseText.isPreviousStudent;
+            $this.$isPrevStudent = responseText.isPreviousStudent
+            $this.checkUncheckOldStudentCheckBox(isPreviousStudent, $this);
+            resolve(isPreviousStudent);
+          });
         } else {
-          reject(xhr.status);
+          reject(response.status);
         }
-      };
+      });
     });
   }
   // formatting price in comma based value
@@ -993,8 +999,11 @@ class classDetailsStripe extends parentLogin {
       }
       if (old_student) {
         prevStudent.value = "Yes";
+        this._editingExistingStudent = true;
       } else {
         prevStudent.value = paymentData.prevStudent;
+        // Restored first-time checkout still has prevStudent=No after that student was created.
+        this._resolvePrevStudentValue();
       }
     }
   }
@@ -1256,7 +1265,8 @@ class classDetailsStripe extends parentLogin {
     preRegistrationDiv.disabled = true;
     // Get selected up-sell program ids
     var upsellProgramIds = this.getSelectedBundleProgram();
-    //var cancelUrl = new URL("https://www.nsdebatecamp.com"+window.location.pathname);
+    // Prod = bergendebate.com, staging = webflow.io — pick from current page
+    var SITE_HOST = window.location.origin;
     var cancelUrl = new URL(window.location.href);
     //console.log(window.location.href)
     cancelUrl.searchParams.append("returnType", "back");
@@ -1282,14 +1292,17 @@ class classDetailsStripe extends parentLogin {
       source: "cart_page",
       amount: finalPrice,
       applyCredit: applyCredit,
+      // Stripe success lands on this host's payment-confirmation page
       successUrl: encodeURI(
-        "https://www.bergendebate.com/payment-confirmation?type=Academic&programName=" +
+        SITE_HOST +
+        "/payment-confirmation?type=Academic&programName=" +
         label +
         "&pType=" +
         type
       ),
+      // Cancel returns to this page; local file:// falls back to confirmation
       cancelUrl: cancelUrl.href.includes("file:///")
-        ? "https://www.bergendebate.com/payment-confirmation"
+        ? SITE_HOST + "/payment-confirmation"
         : cancelUrl.href,
     };
 
@@ -1318,17 +1331,12 @@ class classDetailsStripe extends parentLogin {
 
       //console.log('Data !!!!!', data)
       //return;
-      var xhr = new XMLHttpRequest();
       var $this = this;
-      xhr.open(
-        "POST",
-        "https://nqxxsp0jzd.execute-api.us-east-1.amazonaws.com/prod/camp/checkoutUrlForStandard",
-        true
-      );
-      xhr.withCredentials = false;
-      xhr.send(JSON.stringify(data));
-      xhr.onload = function () {
-        let responseText = JSON.parse(xhr.responseText);
+      bdcFetch(`${window.BDC_API.paymentCheckout}checkoutUrlForStandard`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(data)
+      }).then(function (response) { return response.json(); }).then(function (responseText) {
         //console.log('responseText', responseText)
         if (responseText.success) {
           $this.$checkoutData = responseText;
@@ -1350,13 +1358,13 @@ class classDetailsStripe extends parentLogin {
         } else {
           window.location.href = 'https://www.bergendebate.com/portal/dashboard';
         }
-      }
-    };
+      });
+    }
   }
 
   initSupplementaryPayment(data, type) {
     // Create the POST request
-    fetch("https://nqxxsp0jzd.execute-api.us-east-1.amazonaws.com/prod/camp/checkoutUrlForUpsellProgram", {
+    bdcFetch(`${window.BDC_API.paymentCheckout}checkoutUrlForUpsellProgram`, {
       method: "POST", // Specify the method
       headers: {
         "Content-Type": "application/json", // Specify the content type
@@ -1510,6 +1518,43 @@ class classDetailsStripe extends parentLogin {
     });
   }
 
+  _savedCheckoutStudentProfiles() {
+    if (Array.isArray(this._checkoutStudentProfiles) && this._checkoutStudentProfiles.length) {
+      return this._checkoutStudentProfiles;
+    }
+    var selectBox = document.getElementById("existing-students");
+    if (selectBox && Array.isArray(selectBox._filterData)) {
+      return selectBox._filterData;
+    }
+    return [];
+  }
+  _studentEmailMatchesSavedProfile(email) {
+    var want = String(email || "").trim().toLowerCase();
+    if (!want) return false;
+    return this._savedCheckoutStudentProfiles().some(function (profile) {
+      return String((profile && (profile.studentEmail || profile.email)) || "").trim().toLowerCase() === want;
+    });
+  }
+  // prevStudent must be Yes when the email already belongs to this family, or createCheckoutId 400s.
+  _resolvePrevStudentValue() {
+    var prevStudent = document.getElementById("prevStudent");
+    var raw = prevStudent && prevStudent.value != null ? String(prevStudent.value).trim() : "";
+    var emailEl = document.getElementById("Student-Email");
+    if (this._editingExistingStudent || this._studentEmailMatchesSavedProfile(emailEl && emailEl.value)) {
+      this._editingExistingStudent = true;
+      if (prevStudent) prevStudent.value = "Yes";
+      return "Yes";
+    }
+    return raw;
+  }
+  _studentFormMissingRequired() {
+    var ids = ["Student-First-Name", "Student-Last-Name", "Student-Email", "Student-Grade", "Student-School", "Student-Gender", "prevStudent"];
+    for (var i = 0; i < ids.length; i++) {
+      var el = document.getElementById(ids[i]);
+      if (!el || String(el.value || "").trim() === "") return true;
+    }
+    return false;
+  }
   // Add student data before checkout url created in database
   AddStudentData() {
     var studentFirstName = document.getElementById("Student-First-Name");
@@ -1518,7 +1563,6 @@ class classDetailsStripe extends parentLogin {
     var studentGrade = document.getElementById("Student-Grade");
     var studentSchool = document.getElementById("Student-School");
     var studentGender = document.getElementById("Student-Gender");
-    var prevStudent = document.getElementById("prevStudent");
 
     //Utm Source
     let localUtmSource = localStorage.getItem("utm_source");
@@ -1527,6 +1571,20 @@ class classDetailsStripe extends parentLogin {
     register_btn_card.forEach((e) => {
       e.innerHTML = "Processing...";
     });
+    var prevStudentValue = this._resolvePrevStudentValue();
+    // Empty Create New Student must not hit createCheckoutId.
+    if (this._studentFormMissingRequired()) {
+      register_btn_card.forEach((e) => {
+        if (e.classList.contains("option_b_card")) {
+          e.innerHTML = "Register via Credit Card (Has Fee)";
+        } else if (e.classList.contains("option_b_bt")) {
+          e.innerHTML = "Register via Bank Transfer";
+        } else {
+          e.innerHTML = "Register";
+        }
+      });
+      return;
+    }
     //var cancelUrl = new URL("https://www.nsdebatecamp.com"+window.location.pathname);
     var cancelUrl = new URL(window.location.href);
     //console.log(window.location.href)
@@ -1540,7 +1598,7 @@ class classDetailsStripe extends parentLogin {
       grade: studentGrade.value,
       school: studentSchool.value,
       gender: studentGender.value,
-      prevStudent: prevStudent.value,
+      prevStudent: prevStudentValue,
       levelId: this.levelId,
       device: /Mobi|Android/i.test(navigator.userAgent) ? "Mobile" : "Desktop",
       deviceUserAgent: navigator.userAgent,
@@ -1559,17 +1617,12 @@ class classDetailsStripe extends parentLogin {
 
     //console.log('Data !!!!!', data)
     //return;
-    var xhr = new XMLHttpRequest();
     var $this = this;
-    xhr.open(
-      "POST",
-      "https://nqxxsp0jzd.execute-api.us-east-1.amazonaws.com/prod/camp/createCheckoutId",
-      true
-    );
-    xhr.withCredentials = false;
-    xhr.send(JSON.stringify(data));
-    xhr.onload = function () {
-      let responseText = JSON.parse(xhr.responseText);
+    bdcFetch(`${window.BDC_API.paymentCheckout}createCheckoutId`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(data)
+    }).then(function (response) { return response.json(); }).then(function (responseText) {
       //console.log('responseText', responseText)
       if (responseText.success) {
         $this.$checkoutData = responseText;
@@ -1588,7 +1641,7 @@ class classDetailsStripe extends parentLogin {
           }
         });
       }
-    };
+    });
   }
 
   showSemesterBundleModal() {
@@ -2131,6 +2184,7 @@ class classDetailsStripe extends parentLogin {
       selectBox.appendChild(defaultOption);
       // Store filterData for use in custom dropdown
       selectBox._filterData = filterData;
+      this._checkoutStudentProfiles = filterData;
 
       // Add new options from the API data
       filterData.forEach((item, index) => {
@@ -2182,6 +2236,8 @@ class classDetailsStripe extends parentLogin {
         }
 
         localStorage.setItem("checkOutBasicData", JSON.stringify(data));
+        // Saved dropdown pick is an existing profile — same prevStudent=Yes rule.
+        $this._editingExistingStudent = true;
         $this.updateBasicData('old_student');
       });
     } catch (error) {
@@ -2485,6 +2541,28 @@ class classDetailsStripe extends parentLogin {
     }
     localStorage.setItem("checkOutData", JSON.stringify(checkoutData));
   }
+
+  // Clear stale per-checkout localStorage when the user returns to this page
+  // from a successful Stripe payment. The Stripe success URL points to
+  // /payment-confirmation, while the cancel URL points back here with
+  // returnType=back, so referrer-based detection won't false-trigger on
+  // cancellation. Other localStorage keys (parent/UTM/referral/memberstack
+  // etc.) are intentionally left untouched.
+  _clearStaleCheckoutAfterPayment() {
+    try {
+      var referrer = document.referrer || "";
+      var query = new URLSearchParams(window.location.search);
+      var cameFromConfirmation = referrer.indexOf("/payment-confirmation") !== -1;
+      var isCancelReturn = query.get("returnType") === "back";
+      if (cameFromConfirmation && !isCancelReturn) {
+        localStorage.removeItem("checkOutData");
+        localStorage.removeItem("checkOutBasicData");
+      }
+    } catch (e) {
+      console.warn("Failed to clear stale checkout localStorage:", e);
+    }
+  }
+
   updateSupplementaryProgramData(suppProData) {
     if (suppProData != null && suppProData.length > 0) {
       // this.$suppPro, Update unique supplementary program data based on upsellProgramId

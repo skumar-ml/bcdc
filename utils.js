@@ -7,6 +7,7 @@ Brief Logic: Provides static methods for showing/closing modals, fetching credit
 Are there any dependent JS files: No
 
 */
+
 class Utils {
     
     // Initializes the Utils class
@@ -23,16 +24,57 @@ class Utils {
      */
     async fetchData(endpoint, apiBaseUrl) {
         try {
-            const response = await fetch(`${apiBaseUrl}${endpoint}`);
-            if (!response.ok) {
+            const result = await Utils.sharedJsonGet(`${apiBaseUrl}${endpoint}`);
+            if (!result.ok) {
                 throw new Error("Network response was not ok");
             }
-            const data = await response.json();
-            return data;
+            return result.data;
         } catch (error) {
             console.error("Error fetching data:", error);
             throw error;
         }
+    }
+
+    /**
+     * One in-flight GET per URL for this page load.
+     * Dashboard, sidebar, and credits all hit the same member endpoints.
+     * @param {string} url
+     * @returns {Promise<{ok: boolean, status: number, data: *, text: string}>}
+     */
+    static sharedJsonGet(url) {
+        if (!url) {
+            return Promise.reject(new Error("Missing URL"));
+        }
+        window.__bdcJsonGetCache = window.__bdcJsonGetCache || {};
+        if (!window.__bdcJsonGetCache[url]) {
+            window.__bdcJsonGetCache[url] = (async () => {
+                const runner = typeof bdcFetch === "function" ? bdcFetch : fetch;
+                const response = await runner(url);
+                const text = await response.text();
+                let data = null;
+                try {
+                    data = text ? JSON.parse(text) : null;
+                } catch (parseError) {
+                    // getPortalDetail returns this plain-text sentinel for empty families
+                    if (String(text).trim() === "No data Found") {
+                        data = "No data Found";
+                    } else {
+                        throw parseError;
+                    }
+                }
+                return {
+                    ok: response.ok,
+                    status: response.status,
+                    data: data,
+                    text: text,
+                };
+            })().catch((error) => {
+                // Failed calls must not stick; the next caller should retry
+                delete window.__bdcJsonGetCache[url];
+                throw error;
+            });
+        }
+        return window.__bdcJsonGetCache[url];
     }
 
     /**
@@ -55,22 +97,7 @@ class Utils {
         const bergenCreditsModal = document.getElementById("bergen-credits-modal");
         
         if (bergenCreditsModal) {
-            const bergenCreditsModalBg = document.getElementById("bergen-credits-modal-bg");
-            const bergenCreditsModalClose = document.getElementById("bergen-credits-modal-close");
-            
-            // Add event listener to close modal when close button is clicked
-            if (bergenCreditsModalClose) {
-                bergenCreditsModalClose.addEventListener("click", () => {
-                    Utils.close(bergenCreditsModal, bergenCreditsModalBg);
-                });
-            }
-            
-            // Add event listener to close modal when background is clicked
-            if (bergenCreditsModalBg) {
-                bergenCreditsModalBg.addEventListener("click", () => {
-                    Utils.close(bergenCreditsModal, bergenCreditsModalBg);
-                });
-            }
+            Utils.setupBergenCreditsModalHandlers();
         }
 
         // Fetch credits data using private method
@@ -105,7 +132,6 @@ class Utils {
 
         // Format & update UI for credit price
         creditPriceEl.textContent = `$${creditPrice.toFixed(2)}`;
-        //console.log("Credit price:", creditPrice);
 
         // Total price amount
         const depositPrice = parseFloat(
@@ -124,6 +150,25 @@ class Utils {
 
 
     /**
+     * Dollar amount from getCreditBalance.
+     * No wallet yet comes back as creditBalance: null, which is $0.
+     * @param {Object|null} creditsData
+     * @returns {number|null} null when the payload is present but unreadable
+     */
+    static readCreditAmount(creditsData) {
+        // Missing wallet is a normal empty balance, not a failed lookup.
+        if (!creditsData || creditsData.creditBalance == null) {
+            return 0;
+        }
+        const amount = creditsData.creditBalance.creditBalance;
+        if (amount === undefined || amount === null || amount === "") {
+            return 0;
+        }
+        const n = Number(amount);
+        return Number.isFinite(n) ? n : null;
+    }
+
+    /**
      * Updates the credit amount displayed in the UI
      * Finds all elements with data-credit="amount" and updates their text content
      * @param {Object} creditsData - The credits data object containing creditBalance
@@ -131,10 +176,9 @@ class Utils {
      * @param {number} creditsData.creditBalance.creditBalance - The actual credit balance value
      */
     static updateCreditData(creditsData) {
-        // Validate creditsData structure
-        if (!creditsData || !creditsData.creditBalance || 
-            creditsData.creditBalance.creditBalance === undefined || 
-            creditsData.creditBalance.creditBalance === null) {
+        const creditAmount = Utils.readCreditAmount(creditsData);
+        // Unreadable payloads stay off the page; a missing wallet writes $0.
+        if (creditAmount === null) {
             console.error("Invalid credits data structure:", creditsData);
             return;
         }
@@ -144,7 +188,7 @@ class Utils {
         
         // Update each element's text content with the credit balance
         creditAmountElements.forEach(element => {
-            element.textContent = creditsData.creditBalance.creditBalance;
+            element.textContent = creditAmount;
         });
 
        /* requestAnimationFrame(() => {
@@ -165,7 +209,7 @@ class Utils {
      */
     #getCreditsData(webflowMemberId) {
         const endpoint = `getCreditBalance/${webflowMemberId}`;
-        const apiBaseUrl = "https://bkqmhuwcwj.execute-api.us-east-1.amazonaws.com/prod/camp/";
+        const apiBaseUrl = window.BDC_API.referral;
         return this.fetchData(endpoint, apiBaseUrl);
     }
     
@@ -178,7 +222,38 @@ class Utils {
         
         if (bergenCreditsModal) {
             const bergenCreditsModalBg = document.getElementById("bergen-credits-modal-bg");
+            Utils.setupBergenCreditsModalHandlers();
             Utils.show(bergenCreditsModal, bergenCreditsModalBg);
+        }
+    }
+
+    /**
+     * Wires up close interactions for Bergen credits modal.
+     * The modal is intentionally dismiss-only via the two choice buttons
+     * ([data-credit="apply"] and [data-credit="no"]), so we explicitly disable
+     * both the backdrop click and the X close button. Otherwise the checkout
+     * promise in waitForCreditApplicationChoice would hang (modal hides, but
+     * no choice is resolved, leaving the user stuck on "Processing...").
+     * Uses onclick assignment to overwrite any previously stacked handlers.
+     */
+    static setupBergenCreditsModalHandlers() {
+        const bergenCreditsModal = document.getElementById("bergen-credits-modal");
+        const bergenCreditsModalBg = document.getElementById("bergen-credits-modal-bg");
+        const bergenCreditsModalClose = document.getElementById("bergen-credits-modal-close");
+
+        if (!bergenCreditsModal) return;
+
+        if (bergenCreditsModalClose) {
+            bergenCreditsModalClose.onclick = (event) => {
+                if (event) event.preventDefault();
+            };
+            bergenCreditsModalClose.style.display = "none";
+        }
+
+        if (bergenCreditsModalBg) {
+            bergenCreditsModalBg.onclick = (event) => {
+                if (event) event.preventDefault();
+            };
         }
     }
 
@@ -195,15 +270,10 @@ class Utils {
                 const instance = new Utils();
                 const creditsData = await instance.#getCreditsData(webflowMemberId);
                 
-                // Check if creditBalance is 0 or invalid
-                const creditBalance = creditsData?.creditBalance?.creditBalance;
-                if (!creditsData || 
-                    !creditsData.creditBalance || 
-                    creditBalance === undefined || 
-                    creditBalance === null ||
-                    creditBalance === 0 ||
-                    Number(creditBalance) === 0) {
-                    console.log("Credit balance is 0 or invalid, not showing modal");
+                // No wallet, $0, or an unreadable payload: skip the modal and keep applyCredit false.
+                const creditBalance = Utils.readCreditAmount(creditsData);
+                if (creditBalance === null || creditBalance === 0) {
+                    console.log("Credit balance is 0, not showing modal");
                     return false;
                 }
                 
@@ -216,11 +286,13 @@ class Utils {
         }
         
         Utils.showBergenCreditsModal();
-        // Wait for user to click either "apply" or "no" button
+        // Wait for user to click either "apply" or "no" button.
+        // The modal can ONLY be closed via these two buttons
         const applyCredit = await new Promise((resolve) => {
             // Query for buttons - may need to wait a moment for modal to render
             const applyButton = document.querySelector('[data-credit="apply"]');
             const noButton = document.querySelector('[data-credit="no"]');
+            
             
             // If buttons don't exist, default to false and resolve immediately
             if (!applyButton && !noButton) {
@@ -228,20 +300,19 @@ class Utils {
                 resolve(false);
                 return;
             }
-            
-            // Handler for apply button click
-            const handleApply = () => {
+
+            const handleApply = (event) => {
+                if (event) event.preventDefault();
                 cleanup();
                 resolve(true);
             };
-            
-            // Handler for no button click
-            const handleNo = () => {
+
+            const handleNo = (event) => {
+                if (event) event.preventDefault();
                 cleanup();
                 resolve(false);
             };
-            
-            // Cleanup function to remove event listeners
+
             const cleanup = () => {
                 if (applyButton) {
                     applyButton.removeEventListener('click', handleApply);
@@ -304,3 +375,6 @@ class Utils {
         }
     }
 }
+
+// Portal and sidebar load after utils.js and reuse this page-load GET cache
+window.bdcSharedJsonGet = Utils.sharedJsonGet;

@@ -4,8 +4,9 @@ Purpose: Manages make-up session scheduling and availability for students. Creat
 
 Brief Logic: Fetches student and class data from API, displays student list with class details, generates Acuity scheduling links with student information pre-filled, and handles empty state when no students are available.
 
-Are there any dependent JS files: No
+Are there any dependent JS files: bdc-auth.js (bdcFetch)
 
+Live /portal/make-up-session still boots PortalTabs from this file.
 */
 
 /**
@@ -25,6 +26,7 @@ function creEl(name,className,idName){
 	}
 	return el;
 }
+
 
 class PortalTabs {
 	
@@ -70,7 +72,7 @@ class PortalTabs {
 	async fetchData(endpoint) {
 		var infoMessage = document.getElementById('info-message');
 		try {
-			const response = await fetch(`${this.baseUrl}${endpoint}`);
+			const response = await bdcFetch(`${this.baseUrl}${endpoint}`);
 			if (!response.ok) {
 			infoMessage.style.display = 'block'
 			throw new Error('Network response was not ok');

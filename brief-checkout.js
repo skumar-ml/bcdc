@@ -2,13 +2,14 @@
 
 Purpose: Manages the briefs checkout flow that allows users to select briefs, preview PDFs, choose between full and light versions, and process payments through Stripe.
 
-Brief Logic: Fetches available briefs from API, renders brief cards with version selection (full/light), handles preview modal for PDFs, tracks selected briefs and calculates totals, and processes payment through checkout API with credit card payment method.
+Brief Logic: Fetches available briefs from API, renders brief cards with version selection (full/light), handles preview modal for PDFs, tracks selected briefs and calculates totals, and processes payment through checkout API with credit card payment method. On /briefs-checkout it also opens the login modal and starts checkout for a logged-in member.
 
-Are there any dependent JS files: Yes, Utils.js
+Are there any dependent JS files: Yes, Utils.js and bdc-auth.js
 
 Utils.js provides common functionality for modal management, credit data fetching, and API calls.
 
 */
+
 class BriefsCheckout {
     // Initializes the briefs checkout with modal and data
     constructor(data) {
@@ -38,7 +39,7 @@ class BriefsCheckout {
                 url = `${this.data.apiBaseURL}${endpoint}/${memberId}`;
             }
 
-            const response = await fetch(url);
+            const response = await bdcFetch(url);
             if (!response.ok) throw new Error('Network response was not ok');
 
             const apiData = await response.json();
@@ -136,41 +137,43 @@ class BriefsCheckout {
                         </div>
                         <p class="dm-sans brief">${topic.headings}</p>
                         <div class="recommended-tag-text">Recommended</div>
-                        <div data-briefs-checkout="full-version" class="brief-pricing-info-wrapper ${isSelected ? 'selected-border-red' : 'not-selected-white'}">
-                            <div class="brief-pricing-info-flex">
-                                <div class="brief-inner-flex">
-                                    <label class="no-margin-bottom w-radio">
-                                        <input type="radio" data-name="Radio" name="radio-${topic.topicId}" 
-                                               class="w-form-formradioinput w-radio-input" value="full" ${isSelected ? 'checked' : ''} />
-                                        <span class="hide w-form-label">Radio</span>
-                                    </label>
-                                    <div class="brief-pricing-title-red">Full Version</div>
-                                    <div class="brief-info-wrapper">
-                                        <img src="https://cdn.prod.website-files.com/64091ce7166e6d5fb836545e/68d12df293ed238fb7b07265_Info.svg"
-                                         loading="lazy" alt="" class="brief-info-icon" />
-                                         <div><p class="dm-sans brief-tooltip">${fullVersion.description}</p></div>
+                        <div class="brief-price-container">
+                            <div data-briefs-checkout="full-version" class="brief-pricing-info-wrapper ${isSelected ? 'selected-border-red' : 'not-selected-white'}">
+                                <div class="brief-pricing-info-flex">
+                                    <div class="brief-inner-flex">
+                                        <label class="no-margin-bottom w-radio">
+                                            <input type="radio" data-name="Radio" name="radio-${topic.topicId}"
+                                                   class="w-form-formradioinput w-radio-input" value="full" ${isSelected ? 'checked' : ''} />
+                                            <span class="hide w-form-label">Radio</span>
+                                        </label>
+                                        <div class="brief-pricing-title-red">Full Version</div>
+                                        <div class="brief-info-wrapper">
+                                            <img src="https://cdn.prod.website-files.com/64091ce7166e6d5fb836545e/68d12df293ed238fb7b07265_Info.svg"
+                                             loading="lazy" alt="" class="brief-info-icon" />
+                                             <div><p class="dm-sans brief-tooltip">${fullVersion.description}</p></div>
+                                        </div>
                                     </div>
+                                    <div class="brief-price-medium">$${parseFloat(fullVersion.price || 0).toFixed(2)}</div>
                                 </div>
-                                <div class="brief-price-medium">$${parseFloat(fullVersion.price || 0).toFixed(2)}</div>
+                                <div class="recommended-tag-text">Recommended</div>
                             </div>
-                            <div class="recommended-tag-text">Recommended</div>
-                        </div>
-                        <div data-briefs-checkout="light-version" class="brief-pricing-info-wrapper not-selected-white">
-                            <div class="brief-pricing-info-flex">
-                                <div class="brief-inner-flex">
-                                    <label class="no-margin-bottom w-radio">
-                                        <input type="radio" data-name="Radio" name="radio-${topic.topicId}" 
-                                               class="w-form-formradioinput w-radio-input" value="light" />
-                                        <span class="hide w-form-label">Radio</span>
-                                    </label>
-                                    <div class="brief-pricing-title-red">Light Version</div>
-                                    <div class="brief-info-wrapper">
-                                    <img src="https://cdn.prod.website-files.com/64091ce7166e6d5fb836545e/68d12df293ed238fb7b07265_Info.svg"
-                                         loading="lazy" alt="" class="brief-info-icon" />
-                                         <div><p class="dm-sans brief-tooltip">${lightVersion.description}</p></div>
+                            <div data-briefs-checkout="light-version" class="brief-pricing-info-wrapper not-selected-white">
+                                <div class="brief-pricing-info-flex">
+                                    <div class="brief-inner-flex">
+                                        <label class="no-margin-bottom w-radio">
+                                            <input type="radio" data-name="Radio" name="radio-${topic.topicId}"
+                                                   class="w-form-formradioinput w-radio-input" value="light" />
+                                            <span class="hide w-form-label">Radio</span>
+                                        </label>
+                                        <div class="brief-pricing-title-red">Light Version</div>
+                                        <div class="brief-info-wrapper">
+                                        <img src="https://cdn.prod.website-files.com/64091ce7166e6d5fb836545e/68d12df293ed238fb7b07265_Info.svg"
+                                             loading="lazy" alt="" class="brief-info-icon" />
+                                             <div><p class="dm-sans brief-tooltip">${lightVersion.description}</p></div>
+                                        </div>
                                     </div>
+                                    <div class="brief-price-medium">$${parseFloat(lightVersion.price || 0).toFixed(2)}</div>
                                 </div>
-                                <div class="brief-price-medium">$${parseFloat(lightVersion.price || 0).toFixed(2)}</div>
                             </div>
                         </div>
                     `;
@@ -480,8 +483,9 @@ class BriefsCheckout {
             payNowButton.style.pointerEvents = "none";
         }
 
-        // Create cancel URL
-        const cancelUrl = new URL("https://www.bergendebate.com/" + window.location.pathname);
+        // Prod = bergendebate.com, staging = webflow.io — pick from current page
+        const SITE_HOST = window.location.origin;
+        const cancelUrl = new URL(SITE_HOST + window.location.pathname);
         if (!cancelUrl.searchParams.has('returnType')) {
             cancelUrl.searchParams.set('returnType', 'back');
         }
@@ -498,7 +502,8 @@ class BriefsCheckout {
             productType: "brief",
             device: /Mobi|Android/i.test(navigator.userAgent) ? "Mobile" : "Desktop",
             deviceUserAgent: navigator.userAgent,
-            successUrl: "https://www.bergendebate.com/portal/dashboard?briefsPayment=true",
+            // Stripe success lands on this host's dashboard with briefs flag
+            successUrl: SITE_HOST + "/portal/dashboard?briefsPayment=true",
             cancelUrl: cancelUrl.href,
             source: "brief-checkout",
             utm_source: (localUtmSource != null) ? localUtmSource : "",
@@ -511,15 +516,13 @@ class BriefsCheckout {
         console.log('Checkout data:', checkoutData);
         //return;
         // Make API call
-        const xhr = new XMLHttpRequest();
         const self = this;
-        xhr.open("POST", `https://nqxxsp0jzd.execute-api.us-east-1.amazonaws.com/prod/camp/checkoutUrlForUpsellProgram`, true);
-        xhr.withCredentials = false;
-        xhr.setRequestHeader('Content-Type', 'application/json');
-
-        xhr.onload = function () {
-            try {
-                const responseText = JSON.parse(xhr.responseText);
+        bdcFetch(`${window.BDC_API.paymentCheckout}checkoutUrlForUpsellProgram`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(checkoutData)
+        }).then(function (response) {
+            return response.json().then(function (responseText) {
                 console.log('Payment response:', responseText);
 
                 if (responseText.success) {
@@ -532,14 +535,15 @@ class BriefsCheckout {
                         alert("Something went wrong. Please try again later.");
                     }
                 } else {
-                    alert("Payment processing failed. Please try again.");
+                    const apiErrorMessage = responseText.message || responseText.error || responseText.errorMessage || "Payment processing failed. Please try again.";
+                    alert(apiErrorMessage);
                     // Reset button state
                     if (payNowButton) {
                         payNowButton.innerHTML = "Pay Now";
                         payNowButton.style.pointerEvents = "auto";
                     }
                 }
-            } catch (error) {
+            }).catch(function (error) {
                 console.error('Error parsing response:', error);
                 alert("An error occurred. Please try again.");
                 // Reset button state
@@ -547,10 +551,8 @@ class BriefsCheckout {
                     payNowButton.innerHTML = "Pay Now";
                     payNowButton.style.pointerEvents = "auto";
                 }
-            }
-        };
-
-        xhr.onerror = function () {
+            });
+        }).catch(function (error) {
             console.error('Network error occurred');
             alert("Network error. Please check your connection and try again.");
             // Reset button state
@@ -558,9 +560,7 @@ class BriefsCheckout {
                 payNowButton.innerHTML = "Pay Now";
                 payNowButton.style.pointerEvents = "auto";
             }
-        };
-
-        xhr.send(JSON.stringify(checkoutData));
+        });
     }
 
     // Updates breadcrumb navigation to show active step
@@ -569,4 +569,86 @@ class BriefsCheckout {
         breadCrumbList.forEach(element => element.classList.remove('active'))
         document.getElementById(activeId).classList.add('active')
     }
+}
+
+function readBriefsCheckoutMember() {
+    try {
+        const raw = localStorage.getItem("memberstack");
+        const data = raw ? JSON.parse(raw) : null;
+        const info = data && data.information ? data.information : null;
+        if (!info || !info.id) return null;
+        return {
+            memberId: info.id,
+            accountEmail: data.email || ""
+        };
+    } catch (e) {
+        return null;
+    }
+}
+
+// Logged-out visitors still need the yellow CTA to open the login modal
+function setupLoginModalEvents() {
+    const loginButtons = document.querySelectorAll('.yellow-cta-link');
+    const loginModal = document.getElementById('login-modal');
+    const closeModalBtn = document.getElementById('modal-close');
+    const modalBg = document.getElementById('login-modal-bg');
+    const signupBtnLink = document.getElementById('signup-btn-link');
+
+    function showLoginModal() {
+        loginModal?.classList.add('show');
+    }
+
+    function closeLoginModal() {
+        loginModal?.classList.remove('show');
+    }
+
+    loginButtons.forEach(button => {
+        button.addEventListener('click', function (e) {
+            e.preventDefault();
+            showLoginModal();
+        });
+    });
+
+    closeModalBtn?.addEventListener('click', function (e) {
+        e.preventDefault();
+        closeLoginModal();
+    });
+
+    modalBg?.addEventListener('click', closeLoginModal);
+
+    signupBtnLink?.addEventListener('click', function (e) {
+        e.preventDefault();
+        closeLoginModal();
+    });
+}
+
+function bootBriefsCheckout() {
+    // Other pages do not have this checkout block
+    if (!document.querySelector('[data-briefs-checkout="select-briefs"]')) return;
+
+    setupLoginModalEvents();
+
+    const member = readBriefsCheckoutMember();
+    if (!member) return;
+
+    if (!window.BDC_API || !window.BDC_API.class) {
+        console.error("brief-checkout.js needs window.BDC_API.class from bdc-auth.js");
+        return;
+    }
+
+    new BriefsCheckout({
+        memberId: member.memberId,
+        accountEmail: member.accountEmail,
+        apiBaseURL: window.BDC_API.class
+    });
+
+    if (window.Utils && typeof Utils.handleBergenCreditsModal === "function") {
+        Utils.handleBergenCreditsModal(member.memberId);
+    }
+}
+
+if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", bootBriefsCheckout);
+} else {
+    bootBriefsCheckout();
 }

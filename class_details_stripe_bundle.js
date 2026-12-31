@@ -2,9 +2,9 @@
 
 Purpose: Manages class detail page for bundle purchases with Stripe payment processing. Handles pre-registration flow, bundle program selection, location selection, supplementary programs, and briefs integration.
 
-Brief Logic: Checks if program is a bundle and determines checkout flow (Normal, Pre-Registration-Info, or Bundle-Purchase). Fetches class details, handles location and session selection, manages supplementary programs and briefs, calculates pricing with discounts, and processes payment through Stripe.
+Brief Logic: Checks if program is a bundle and determines checkout flow (Normal, Pre-Registration-Info, Pre-Registration-Soon, or Bundle-Purchase). Fetches class details, handles location and session selection, manages supplementary programs and briefs, calculates pricing with discounts, and processes payment through Stripe.
 
-Are there any dependent JS files: Yes, Utils.js
+Are there any dependent JS files: Yes, Utils.js and bdc-auth.js (early student profiles, optional)
 Utils.js provides common functionality for modal management, credit data fetching, and API calls.
 
 
@@ -72,6 +72,7 @@ function handleSelectedParentData(){
     if (emailEls.length > 0 && parentData.email) {
       emailEls.forEach(function(el) {
         el.value = parentData.email;
+        el.dispatchEvent(new Event("input", { bubbles: true }));
       });
     }
 
@@ -96,6 +97,59 @@ function handleSelectedParentData(){
   } catch (error) {
     console.error("Error handling selected parent data:", error);
   }
+}
+
+// Email Validation
+function isValidEmail(email) {
+  return /^[^\s@]+@[^\s@]+\.[a-zA-Z]{2,}$/.test(email);
+}
+
+function validateEmailInput(emailInput) {
+  if (!emailInput) return;
+
+  var email = emailInput.value.trim().toLowerCase();
+  emailInput.setCustomValidity("");
+
+  if (email && !isValidEmail(email)) {
+    emailInput.setCustomValidity("Please enter a valid email address");
+  }
+}
+
+function initEmailValidation() {
+  var emailInputs = document.querySelectorAll(
+    '#Student-Email, input[data-ms-member="email"], input[type="email"]'
+  );
+
+  if (emailInputs.length === 0) {
+    return;
+  }
+
+  var formsBound = new WeakSet();
+
+  emailInputs.forEach(function (emailInput) {
+    emailInput.addEventListener("input", function () {
+      validateEmailInput(emailInput);
+    });
+
+    var form = emailInput.closest("form");
+    if (form && !formsBound.has(form)) {
+      formsBound.add(form);
+      form.addEventListener("submit", function (e) {
+        emailInputs.forEach(validateEmailInput);
+
+        if (!form.checkValidity()) {
+          e.preventDefault();
+          form.reportValidity();
+        }
+      });
+    }
+  });
+}
+
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", initEmailValidation);
+} else {
+  initEmailValidation();
 }
 
 class parentLogin {
@@ -273,13 +327,24 @@ class parentLogin {
 class classDetailsStripe extends parentLogin {
   $suppPro = [];
   $isPrevStudent = false;
+  // True after the parent picks a saved student, or restore refills one already in the family.
+  _editingExistingStudent = false;
   $selectedProgram = [];
   $oldSelectedProgram = [];
   $coreData = [];
-  $isCheckoutFlow = "Normal"; // Normal | Pre-Registration-Info | Bundle-Purchase
+  $isCheckoutFlow = "Normal"; // Normal | Pre-Registration-Info | Pre-Registration-Soon | Bundle-Purchase
+  // True when getYearLongBundleDetails says "Pre-registration is going on"
+  $isBundlePreRegistration = false;
   $selectedBundleProgram = null;
   $allBundlePrograms = [];
   $allSuppData = [];
+  // Active academic session from getCurrentYearAndSession (used for getUpsellProgram)
+  $currentSession = "";
+  $currentYearId = "";
+  // Already-enrolled modal state (set after studentEnrolled API on Next)
+  _pendingAlreadyEnrolledModal = false;
+  _alreadyEnrolledStudentName = "";
+  _alreadyEnrolledModalBound = false;
   constructor(
     baseUrl,
     webflowMemberId,
@@ -306,12 +371,17 @@ class classDetailsStripe extends parentLogin {
     this.modal = document.getElementById("briefs-preview-modal");
     this.iframe = document.getElementById("preview-frame");
     this.closeBtn = document.getElementById("close-preview");
+    // Wipe stale checkout localStorage if the user just came back from a
+    // successful Stripe payment (referrer = /payment-confirmation). Must run
+    // before any localStorage reads so the form doesn't prefill old data.
+    this._clearStaleCheckoutAfterPayment();
     this.initializeParentLogin();
     //this.checkBundleProgram();
     this.checkBundleProgram();
     this.renderCheckoutData();
     this.initializeToolTips();
     this.updatePriceForCardPayment();
+    this.addToCart();
     this.initiateLightbox();
     this.initBriefs();
     this.displayTopicData("none")
@@ -320,34 +390,45 @@ class classDetailsStripe extends parentLogin {
   }
   // checkBundleProgram
   async checkBundleProgram() {
-    let preRegistration = document.querySelector("[data-checkout='pre-registration']");
-    let registration = document.querySelector("[data-checkout='registration']");
+    const preRegistrationEls = document.querySelectorAll("[data-checkout='pre-registration']");
+    const preRegistrationSoonEls = document.querySelectorAll("[data-checkout='pre-registration-soon']");
+    const registrationEls = document.querySelectorAll("[data-checkout='registration']");
     let isBundle = "Pre-Registration-Info";
-    if (preRegistration) {
-      preRegistration.style.display = "none";
-    }
-    if (registration) {
-      registration.style.display = "none";
-    }
-    // Logic to check if the program is a bundle
-    await this.fetchData("getYearLongBundleDetails/" + this.webflowMemberId)
+    bdcSetDisplayAll(preRegistrationEls, "none");
+    bdcSetDisplayAll(preRegistrationSoonEls, "none");
+    bdcSetDisplayAll(registrationEls, "none");
+    // Same camp endpoint for logged-in (with memberId) and logged-out (without)
+    const memberId = this.webflowMemberId;
+    const hasMemberId = memberId && memberId !== "undefined" && memberId !== "null";
+    const bundleDetailsEndpoint = hasMemberId
+      ? "getYearLongBundleDetails/" + memberId
+      : "getYearLongBundleDetails";
+
+    await this.fetchData(bundleDetailsEndpoint, BDC_YEAR_LONG_BUNDLE_API_BASE)
       .then((data) => {
-        if (data.message && data.data.length == 0 && data.message == "Either pre-registration not yet started or already ended") {
+        const bundleData = Array.isArray(data.data) ? data.data : [];
+        const message = data.message || "";
+
+        if (bundleData.length == 0 && message == "Either pre-registration not yet started or already ended") {
           isBundle = "Normal";
-        }
-        else if (data.data && data.data.length == 0 && data.message == "Pre-registration is going on") {
+        } else if (message == "Pre-registration is coming soon") {
+          // currentDate < preRegStartDate
+          isBundle = "Pre-Registration-Soon";
+        } else if (bundleData.length == 0 && message == "Pre-registration is going on") {
           isBundle = "Pre-Registration-Info";
-        } else if (data.data && data.data.length > 0 && data.message == "Pre-registration is going on") {
+          // Student profiles API needs isBundled=true during this window
+          this.$isBundlePreRegistration = true;
+        } else if (hasMemberId && bundleData.length > 0 && message == "Pre-registration is going on") {
           isBundle = "Bundle-Purchase";
+          this.$isBundlePreRegistration = true;
         } else {
           isBundle = "Normal";
         }
         // TODO: Explain what is tracked in allBundlePrograms
         // it's all available bundle programs for this member
-        this.$allBundlePrograms = data.data;
+        this.$allBundlePrograms = bundleData;
 
-        // TODO: Shouldn't we only be calling this if isBundle is Pre-Registration-Info?
-        // Updated condition to check isBundle value
+        // Active pre-registration: countdown until regular registration begins
         if (data.preRegistrationEndDate && isBundle == "Pre-Registration-Info") {
           this.updateCountdown(data.preRegistrationEndDate);
           setInterval(() => {
@@ -355,17 +436,47 @@ class classDetailsStripe extends parentLogin {
           }, 1000);
         }
 
+        // Coming soon: countdown until pre-registration opens; show end date as regular registration begin
+        if (isBundle == "Pre-Registration-Soon") {
+          if (data.upcomingSessionName) {
+            document.querySelectorAll('[data-name="session-tittle"]').forEach((el) => {
+              el.textContent = data.upcomingSessionName;
+            });
+          }
+          const soonCountdownDate = data.preRegistrationStartDate || data.preRegistrationEndDate;
+          const regularRegistrationBeginDate = data.preRegistrationEndDate || soonCountdownDate;
+          const preRegistrationBeginDate = data.preRegistrationStartDate;
+          if (soonCountdownDate) {
+            this.updateCountdown(soonCountdownDate, regularRegistrationBeginDate, preRegistrationBeginDate);
+            setInterval(() => {
+              this.updateCountdown(soonCountdownDate, regularRegistrationBeginDate, preRegistrationBeginDate);
+            }, 1000);
+          }
+        }
+
+      })
+      .catch((error) => {
+        console.error("Error fetching year-long bundle details:", error);
+        isBundle = "Normal";
+        this.$allBundlePrograms = [];
+        this.$isBundlePreRegistration = false;
       });
 
     this.$isCheckoutFlow = isBundle;
-
-    // TODO: I don't understand why we have if (preRegistration). Isn't this always true, since we are selecting the element? Ditto below with registration. Could be that I'm just not familiar with this design-pattern. Seems like we should just have if-else with isBundle instead.
-    // Yes, it's always true, since we are selecting the element. But we need to check if it's there first. 
-    if (preRegistration) {
-      preRegistration.style.display = isBundle == "Pre-Registration-Info" ? "block" : "none";
+    if (window.BDCAuth && window.BDCAuth.rememberPreRegistration) {
+      window.BDCAuth.rememberPreRegistration(this.$isBundlePreRegistration);
     }
-    if (registration) {
-      registration.style.display = isBundle == "Bundle-Purchase" || isBundle == "Normal" ? "grid" : "none";
+
+    // Only one block is visible per state:
+    //  Pre-Registration-Soon -> pre-registration-soon (hide pre-registration + registration)
+    //  Pre-Registration-Info -> pre-registration      (hide pre-registration-soon + registration)
+    //  Normal / Bundle-Purchase -> registration       (hide both pre-registration blocks)
+    bdcSetDisplayAll(preRegistrationEls, isBundle == "Pre-Registration-Info" ? "block" : "none");
+    bdcSetDisplayAll(preRegistrationSoonEls, isBundle == "Pre-Registration-Soon" ? "block" : "none");
+    bdcSetDisplayAll(registrationEls, isBundle == "Bundle-Purchase" || isBundle == "Normal" ? "grid" : "none");
+    // Hide "create new student" when pre-registration is going on
+    if (isBundle == "Pre-Registration-Info" || isBundle == "Bundle-Purchase") {
+      bdcSetDisplayAll(document.querySelectorAll(".create-student-container"), "none");
     }
     if (isBundle == "Bundle-Purchase") {
       this.updateDepositePriceForBundle()
@@ -380,6 +491,14 @@ class classDetailsStripe extends parentLogin {
       }
     }
     this.updateOldStudentList();
+    try {
+      // Keep the first loader up until the saved-student list is actually painted.
+      await this.renderCheckoutStudentProfileCards();
+      this._bindCreateStudentContainerClick();
+    } finally {
+      // State resolved — drop the loader/guard so the chosen block can render.
+      bdcResolveCheckoutGuard();
+    }
     return isBundle;
   }
   // Creating main dom for location
@@ -554,7 +673,7 @@ class classDetailsStripe extends parentLogin {
       apiBaseUrl = baseUrl
     }
     try {
-      const response = await fetch(`${apiBaseUrl}${endpoint}`);
+      const response = await bdcFetch(`${apiBaseUrl}${endpoint}`);
       if (!response.ok) {
         throw new Error("Network response was not ok");
       }
@@ -566,10 +685,167 @@ class classDetailsStripe extends parentLogin {
       throw error;
     }
   }
+
+  // Read session slug from getCurrentYearAndSession (uses API `session` field as-is).
+  async resolveUpsellSession() {
+    var sessionPayload = await this.fetchData(
+      "getCurrentYearAndSession",
+      window.BDC_API.class
+    );
+    var sessionName =
+      sessionPayload && sessionPayload.session
+        ? String(sessionPayload.session).trim().toLowerCase()
+        : "";
+    if (!sessionName) {
+      throw new Error("getCurrentYearAndSession returned no session field");
+    }
+    this.$currentSession = sessionName;
+    this.$currentYearId =
+      sessionPayload.classYearId != null ? sessionPayload.classYearId : "";
+    console.log("Resolved upsell session from getCurrentYearAndSession:", sessionName, sessionPayload);
+    return sessionName;
+  }
+
+  // "Loading...." inside #stripe-checkout-tab while getUpsellProgram is in flight.
+  // .active_checkout_tab is display:block !important, so a normal display:none
+  // cannot hide the checkout form. Override that and put the text at the top.
+  showStripeCheckoutLoading() {
+    var tab = document.getElementById("stripe-checkout-tab");
+    if (!tab || tab.dataset.upsellLoading === "1") return;
+    tab.dataset.upsellLoading = "1";
+    tab.dataset.upsellLoadingPrevDisplay = tab.style.display || "";
+    tab.style.setProperty("display", "block", "important");
+    Array.from(tab.children).forEach(function (child) {
+      child.dataset.prevDisplay = child.style.display || "";
+      child.dataset.prevActive = child.classList.contains("active_checkout_tab") ? "1" : "0";
+      child.classList.remove("active_checkout_tab");
+      child.style.setProperty("display", "none", "important");
+    });
+    var loading = document.createElement("div");
+    loading.id = "stripe-checkout-loading";
+    loading.className = "active_checkout_tab";
+    loading.textContent = "Loading....";
+    loading.style.cssText = "display:block;padding:24px 16px;";
+    tab.insertBefore(loading, tab.firstChild);
+  }
+
+  hideStripeCheckoutLoading() {
+    var loading = document.getElementById("stripe-checkout-loading");
+    if (loading) loading.remove();
+    var tab = document.getElementById("stripe-checkout-tab");
+    if (!tab || tab.dataset.upsellLoading !== "1") return;
+    delete tab.dataset.upsellLoading;
+    tab.style.removeProperty("display");
+    if (tab.dataset.upsellLoadingPrevDisplay) {
+      tab.style.display = tab.dataset.upsellLoadingPrevDisplay;
+    }
+    delete tab.dataset.upsellLoadingPrevDisplay;
+    Array.from(tab.children).forEach(function (child) {
+      if (!("prevDisplay" in child.dataset)) return;
+      child.style.removeProperty("display");
+      if (child.dataset.prevDisplay) {
+        child.style.display = child.dataset.prevDisplay;
+      }
+      if (child.dataset.prevActive === "1") {
+        child.classList.add("active_checkout_tab");
+      }
+      delete child.dataset.prevDisplay;
+      delete child.dataset.prevActive;
+    });
+  }
+
+  // Load upsells for the active session from getCurrentYearAndSession.session.
+  async fetchCurrentSessionUpsellPrograms() {
+    this.showStripeCheckoutLoading();
+    try {
+      var upsellSession = await this.resolveUpsellSession();
+      var suppData = await this.fetchData(
+        "getUpsellProgram?session=" + encodeURIComponent(upsellSession),
+        this.typeEBaseUrl
+      );
+      return Array.isArray(suppData) ? suppData : [];
+    } finally {
+      this.hideStripeCheckoutLoading();
+    }
+  }
+
+  // Checkout student dropdown API lives on the b4z5gqv2xj gateway (not typeFBaseUrl).
+  getCheckoutStudentProfilesBaseUrl() {
+    return window.BDC_API.reporting;
+  }
+
+  // Pre-registration going on: append isBundled=true for student profiles
+  getCheckoutStudentProfilesEndpoint() {
+    var endpoint = "getCheckoutStudentProfiles/" + this.webflowMemberId;
+    if (this.$isBundlePreRegistration) {
+      endpoint += "?isBundled=true";
+    }
+    return endpoint;
+  }
+
+  // The dropdown and the Choose Student cards both need this list. Share one
+  // in-flight request so checkout does not call the API twice.
+  loadCheckoutStudentProfiles() {
+    if (this._checkoutStudentProfilesPromise) {
+      return this._checkoutStudentProfilesPromise;
+    }
+    var $this = this;
+    var auth = window.BDCAuth;
+    // bdc-auth.js preloads the full list; the pre-registration filter always goes to the API
+    var request = auth && auth.loadCheckoutProfiles && !this.$isBundlePreRegistration
+      ? auth.loadCheckoutProfiles(this.webflowMemberId, function (fresh) {
+          $this._checkoutStudentProfilesPromise = Promise.resolve($this.normalizeCheckoutStudentProfiles(fresh));
+          $this.updateOldStudentList();
+          $this.renderCheckoutStudentProfileCards();
+        })
+      : this.fetchData(
+          this.getCheckoutStudentProfilesEndpoint(),
+          this.getCheckoutStudentProfilesBaseUrl()
+        );
+    this._checkoutStudentProfilesPromise = request.then(function (response) {
+      return $this.normalizeCheckoutStudentProfiles(response);
+    }).catch(function (error) {
+      $this._checkoutStudentProfilesPromise = null;
+      throw error;
+    });
+    return this._checkoutStudentProfilesPromise;
+  }
+
+  // Normalize getCheckoutStudentProfiles payload; API has no parentEmail — use account email.
+  normalizeCheckoutStudentProfiles(response) {
+    var list = response;
+    if (response && Array.isArray(response.data)) {
+      list = response.data;
+    } else if (response && Array.isArray(response.students)) {
+      list = response.students;
+    }
+    if (!Array.isArray(list)) {
+      return [];
+    }
+    var parentEmail = this.accountEmail || "";
+    return list.map(function (item) {
+      if (!item || !item.studentName) {
+        return item;
+      }
+      return {
+        ...item,
+        studentEmail: item.studentEmail || "",
+        studentGrade: item.studentGrade || item.grade || "",
+        school: item.school || "",
+        gender: item.gender || "",
+        prevStudent: item.prevStudent || "",
+        parentEmail: item.parentEmail || parentEmail,
+      };
+    });
+  }
   // Setup back button for stripe back button and browser back button
   setUpBackButtonTab() {
-    return;
-    this.spinner.style.display = "block";
+    // Abandoned-cart resume already painted the student list; do not cover it again.
+    var chooseStudentCard = document.getElementById("choose-student-card");
+    var listAlreadyVisible = chooseStudentCard && chooseStudentCard.style.display !== "none" && !document.getElementById("bdc-checkout-guard");
+    if (!listAlreadyVisible && this.spinner) {
+      this.spinner.style.display = "block";
+    }
     var query = window.location.search;
     var urlPar = new URLSearchParams(query);
     var returnType = urlPar.get("returnType");
@@ -585,7 +861,18 @@ class classDetailsStripe extends parentLogin {
     if (paymentData.memberId !== this.webflowMemberId) {
       return;
     }
+
+    // Always reset addon/brief selections on back-from-Stripe regardless of
+    // checkout flow; BFCache can leave $selectedProgram/selectedBriefs in
+    // memory and the bundle-purchase early return below would otherwise skip
+    // cleanup, causing a stale brief/addon to reappear on the next click.
+    var isBackFromStripe = this.checkBackButtonEvent();
+    if (isBackFromStripe) {
+      this._resetUpsellAndBriefSelections();
+    }
+
     if (this.$isCheckoutFlow == "Bundle-Purchase" || this.levelId == 'worldschools') {
+      setTimeout(() => { this.spinner.style.display = "none"; }, 500);
       return;
     }
 
@@ -594,7 +881,7 @@ class classDetailsStripe extends parentLogin {
       setTimeout(() => { this.spinner.style.display = "none"; }, 500);
       return;
     }
-    if (this.checkBackButtonEvent() && checkoutJson != undefined) {
+    if (isBackFromStripe && checkoutJson != undefined) {
       var paymentData = JSON.parse(checkoutJson);
 
       var studentFirstName = document.getElementById("Student-First-Name");
@@ -641,6 +928,8 @@ class classDetailsStripe extends parentLogin {
       } else {
         prevStudent.value = "No";
       }
+      // Back from Stripe can restore a family student with prevStudent=No.
+      this._resolvePrevStudentValue();
 
       // match studentEmail with allBundlePrograms studentEmail and assign match bundle program as a selectedBundleProgram 
       if (this.$allBundlePrograms.length > 0) {
@@ -659,12 +948,14 @@ class classDetailsStripe extends parentLogin {
       if (!paymentData.checkoutData) {
         this.storeBasicData();
         this.AddStudentData();
-        this.activeBreadCrumb("select-class");
-        this.activateDiv("class-selection-container");
-        this.displayStudentInfo("block");
-        this.displayTopicData("block")
+        this.activeBreadCrumb("student-details");
+        this.activateDiv("checkout_student_details");
+        this.displayStudentInfo("none");
+        this.displayTopicData("none")
       } else {
-        this.displayStudentInfo("block");
+        this.activeBreadCrumb("student-details");
+        this.activateDiv("checkout_student_details");
+        this.displayStudentInfo("none");
         this.displayTopicData("none")
       }
 
@@ -672,7 +963,8 @@ class classDetailsStripe extends parentLogin {
       if (paymentData.checkoutData) {
         //this.$checkoutData = paymentData.checkoutData;
         // Will debug latter
-        this.activateDiv('class-selection-container');
+        this.activeBreadCrumb("student-details");
+        this.activateDiv("checkout_student_details");
         const selectField = document.getElementById("location-select-field");
         // Set the selected location in the dropdown
         if (paymentData.location) {
@@ -695,12 +987,56 @@ class classDetailsStripe extends parentLogin {
       //   }
       // }
       this.createBundlePrograms(this.$allSuppData);
-      this.updateBundleProgram(paymentData)
+      this.resetSubmitClassButtons();
     } else {
       // removed local storage when checkout page rendar direct without back button
       localStorage.removeItem("checkOutData");
     }
     setTimeout(() => { this.spinner.style.display = "none"; }, 500);
+  }
+  resetSubmitClassButtons() {
+    var submitClassPayment = document.getElementById("submit-class");
+    var preRegistrationDiv = document.getElementById("pre_registration_btn");
+    [submitClassPayment, preRegistrationDiv].forEach((btn) => {
+      if (!btn) return;
+      if (!btn.dataset.defaultText) {
+        btn.dataset.defaultText = btn.innerHTML;
+      }
+      btn.style.pointerEvents = "auto";
+      btn.disabled = false;
+      btn.innerHTML = btn.dataset.defaultText;
+    });
+  }
+  attachChromeBackRestoreHandler() {
+    var $this = this;
+    window.addEventListener("pageshow", function (event) {
+      var urlPar = new URLSearchParams(window.location.search);
+      var returnType = urlPar.get("returnType");
+      var ibackbutton = document.getElementById("backbuttonstate");
+      var hasBrowserBackMarker = !!(ibackbutton && ibackbutton.value == 1);
+      var navEntries = performance.getEntriesByType("navigation");
+      var isHistoryNav =
+        navEntries &&
+        navEntries.length > 0 &&
+        navEntries[0].type === "back_forward";
+
+      // Chrome/BFCache restore can drop query params; re-attach returnType when back marker exists.
+      if (!returnType && hasBrowserBackMarker && (event.persisted || isHistoryNav) && window.history && window.history.replaceState) {
+        urlPar.set("returnType", "back");
+        var newQuery = urlPar.toString();
+        var newUrl = window.location.pathname + (newQuery ? ("?" + newQuery) : "") + window.location.hash;
+        window.history.replaceState({}, "", newUrl);
+      }
+
+      // First load of ?returnType=back is already restored by renderCheckoutData.
+      var isRestoreNav = !!(event.persisted || isHistoryNav);
+      if (isRestoreNav && (returnType === "back" || hasBrowserBackMarker)) {
+        setTimeout(function () {
+          $this.setUpBackButtonTab();
+          $this.resetSubmitClassButtons();
+        }, 200);
+      }
+    });
   }
   // update Addon program based on local storage data
   updateBundleProgram(paymentData) {
@@ -738,7 +1074,6 @@ class classDetailsStripe extends parentLogin {
     var studentGrade = document.getElementById("Student-Grade");
     var studentSchool = document.getElementById("Student-School");
     var studentGender = document.getElementById("Student-Gender");
-    var prevStudent = document.getElementById("prevStudent");
     var studentName = document.getElementById("studentName");
     //save data in local storage
     var data = {
@@ -748,7 +1083,7 @@ class classDetailsStripe extends parentLogin {
       grade: studentGrade.value,
       school: studentSchool.value,
       gender: studentGender.value,
-      prevStudent: prevStudent.value,
+      prevStudent: this._resolvePrevStudentValue(),
     };
     this.checkOldStudent(
       studentEmail.value,
@@ -779,33 +1114,39 @@ class classDetailsStripe extends parentLogin {
         lastName: sLastName,
       };
       //return;
-      var xhr = new XMLHttpRequest();
       var $this = this;
-      xhr.open(
-        "POST",
-        "https://b4z5gqv2xj.execute-api.us-east-1.amazonaws.com/prod/camp/checkPreviousStudent",
-        true
-      );
-      xhr.withCredentials = false;
-      xhr.send(JSON.stringify(data));
-      xhr.onload = function () {
-        if (xhr.status == 200) {
-          let responseText = JSON.parse(xhr.responseText);
-          let isPreviousStudent = responseText.isPreviousStudent;
-          $this.$isPrevStudent = responseText.isPreviousStudent
-          $this.checkUncheckOldStudentCheckBox(isPreviousStudent, $this);
-          resolve(isPreviousStudent);
+      bdcFetch(`${window.BDC_API.reporting}checkPreviousStudent`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(data)
+      }).then(function (response) {
+        if (response.status == 200) {
+          return response.json().then(function (responseText) {
+            let isPreviousStudent = responseText.isPreviousStudent;
+            $this.$isPrevStudent = responseText.isPreviousStudent
+            $this.checkUncheckOldStudentCheckBox(isPreviousStudent, $this);
+            resolve(isPreviousStudent);
+          });
         } else {
-          reject(xhr.status);
+          reject(response.status);
         }
-      };
+      });
     });
   }
   // formatting price in comma based value
 
   numberWithCommas(x) {
-    x = parseFloat(x).toFixed(2)
-    return x.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+    var num = parseFloat(String(x).replace(/,/g, ""));
+    if (isNaN(num)) {
+      return "0";
+    }
+    var rounded = Math.round(num * 100) / 100;
+    var value = Number.isInteger(rounded)
+      ? String(rounded)
+      : rounded.toFixed(2).replace(/0+$/, "").replace(/\.$/, "");
+    var parts = value.split(".");
+    parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+    return parts.join(".");
   }
 
   // trim to 2 decimal places without rounding
@@ -853,16 +1194,21 @@ class classDetailsStripe extends parentLogin {
       prevStudentCheckBox[i].addEventListener("change", function (ele) {
         if (prevStudentCheckBox[i].checked) {
           $this.$isPrevStudent = true;
-          for (let j = 0; j < total_price.length; j++) {
-            total_price[j].innerHTML =
-              "$" + $this.numberWithCommas(totalAmount + 100);
+          // Rate sheet drives the row once loaded; otherwise the Webflow tuition as before
+          if (!bdcRenderTuitionPrice(true)) {
+            for (let j = 0; j < total_price.length; j++) {
+              total_price[j].innerHTML =
+                "$" + $this.numberWithCommas(totalAmount + 100);
+            }
           }
           prevStudentCheckBox[i].setAttribute("checked", true);
         } else {
           $this.$isPrevStudent = false;
-          for (let j = 0; j < total_price.length; j++) {
-            total_price[j].innerHTML =
-              "$" + $this.numberWithCommas(totalAmount);
+          if (!bdcRenderTuitionPrice(false)) {
+            for (let j = 0; j < total_price.length; j++) {
+              total_price[j].innerHTML =
+                "$" + $this.numberWithCommas(totalAmount);
+            }
           }
           prevStudentCheckBox[i].removeAttribute("checked");
         }
@@ -982,7 +1328,14 @@ class classDetailsStripe extends parentLogin {
       }
 
       if (paymentData.grade) {
-        studentGrade.value = paymentData.grade.toLowerCase();
+        var wantGrade = String(paymentData.grade).trim().toLowerCase();
+        var matchedGrade = Array.prototype.find.call(
+          studentGrade.options,
+          function (opt) { return opt.value.trim().toLowerCase() === wantGrade; }
+        );
+        if (matchedGrade) {
+          studentGrade.value = matchedGrade.value;
+        }
       }
 
       if (paymentData.school) {
@@ -994,8 +1347,11 @@ class classDetailsStripe extends parentLogin {
       }
       if (old_student) {
         prevStudent.value = "Yes";
+        this._editingExistingStudent = true;
       } else {
         prevStudent.value = paymentData.prevStudent;
+        // Restored first-time checkout still has prevStudent=No after that student was created.
+        this._resolvePrevStudentValue();
       }
     }
   }
@@ -1011,10 +1367,7 @@ class classDetailsStripe extends parentLogin {
     var form = $("#checkout-form");
     next_page_1.addEventListener("click", async function (event) {
       event.preventDefault();
-      next_page_1.style.pointerEvents = "none";
-      setTimeout(() => {
-        next_page_1.style.pointerEvents = "auto";
-      }, 3000);
+      var next_page_1_original_text = next_page_1.innerHTML;
       // check bundle purchase flow
       $this.checkBundlePurchaseFlow();
       $this.updateDepositePriceForBundle();
@@ -1037,7 +1390,7 @@ class classDetailsStripe extends parentLogin {
       }
 
       let existingStudentLabel = document.querySelector("label[for='existing-students']");
-      if (existingStudentLabel.innerText == "Select Student Info") {
+      if (existingStudentLabel && existingStudentLabel.innerText == "Select Student Info") {
         if (existingStudents) {
           existingStudents.setAttribute("required", "true");
         }
@@ -1046,17 +1399,40 @@ class classDetailsStripe extends parentLogin {
           existingStudents.removeAttribute("required");
         }
       }
+
+      if (studentEmail) {
+        validateEmailInput(studentEmail);
+        if (!studentEmail.checkValidity()) {
+          studentEmail.reportValidity();
+          return;
+        }
+      }
+
       if (form.valid()) {
         var eligible = true;
 
         $this.storeBasicData();
-        $this.AddStudentData();
+        // Block advancing to the next section until createCheckoutId actually
+        // resolves; on failure (e.g. STUDENT_EMAIL_IS_PARENT) the warning
+        // banner is shown and the user stays on this step.
+        next_page_1.innerHTML = "Processing...";
+        next_page_1.style.pointerEvents = "none";
+        var studentDataSaved = await $this.AddStudentData();
+        next_page_1.innerHTML = next_page_1_original_text;
+        next_page_1.style.pointerEvents = "auto";
+        if (!studentDataSaved) {
+          return;
+        }
+        // Check if student is already enrolled this semester
+        await $this.checkStudentEnrolled();
 
         if ($this.levelId == 'worldschools') {
           eligible = false;
         }
         if (eligible) {
           $this.showSemesterBundleModal();
+          // Show enrolled warning now if upsell modal did not open
+          $this._tryShowAlreadyEnrolledIfUpsellSkipped();
 
           // trigger change event to update class times, Removed world school condition
           if ($this.levelId != 'customizedtrack') {
@@ -1160,6 +1536,9 @@ class classDetailsStripe extends parentLogin {
       this.spinner.style.display = "block";
       // Modal No thanks events
       this.noThanksEvent();
+      // Wire and hide already-enrolled modal on page load
+      this.bindAlreadyEnrolledModalEvents();
+      this.closeAlreadyEnrolledModal();
       // Handle previous and next button
       this.addEventForPrevNaxt();
       // New Code Added
@@ -1179,19 +1558,27 @@ class classDetailsStripe extends parentLogin {
         this.webflowMemberId
       );
       this.viewClassLocations(data);
-      var suppData = await this.fetchData("getUpsellProgram", this.typeEBaseUrl);
-      this.$allSuppData = suppData;
-      // Check if there are any upsell programs
-      var academicSuppData = suppData.find((item) => {
-        return item.sessionId !== 2;
-      });
-      //this.$suppPro = academicSuppData ? academicSuppData.upsellPrograms : [];
-      this.updateSupplementaryProgramData(academicSuppData ? academicSuppData.upsellPrograms : [])
-      //this.updateAddonProgram();
+      try {
+        // Session comes from getCurrentYearAndSession.session (e.g. winter/fall/summer)
+        var suppData = await this.fetchCurrentSessionUpsellPrograms();
+        this.$allSuppData = suppData;
+        // Check if there are any upsell programs
+        var academicSuppData = suppData.find((item) => {
+          return item.sessionId !== 2;
+        });
+        //this.$suppPro = academicSuppData ? academicSuppData.upsellPrograms : [];
+        this.updateSupplementaryProgramData(academicSuppData ? academicSuppData.upsellPrograms : [])
+        //this.updateAddonProgram();
+        // Onload render bundle programs
+        this.createBundlePrograms(suppData);
+      } catch (upsellError) {
+        console.error("Error fetching getUpsellProgram:", upsellError);
+        this.hideUpsellModalAndData();
+      }
       // Setup back button for browser and stripe checkout page
       this.setUpBackButtonTab();
-      // Onload render bundle programs
-      this.createBundlePrograms(suppData);
+      this.resetSubmitClassButtons();
+      this.attachChromeBackRestoreHandler();
 
       this.spinner.style.display = "none";
 
@@ -1253,17 +1640,27 @@ class classDetailsStripe extends parentLogin {
 
     //Payment button
     //console.log('event', locationActionLink)
+    if (locationActionLink && !locationActionLink.dataset.defaultText) {
+      locationActionLink.dataset.defaultText = locationActionLink.innerHTML;
+    }
+    if (preRegistrationDiv && !preRegistrationDiv.dataset.defaultText) {
+      preRegistrationDiv.dataset.defaultText = preRegistrationDiv.innerHTML;
+    }
     locationActionLink.innerHTML = "Processing...";
     locationActionLink.disabled = true;
+    locationActionLink.style.pointerEvents = "none";
     preRegistrationDiv.innerHTML = "Processing...";
     preRegistrationDiv.disabled = true;
-    //var cancelUrl = new URL("https://www.nsdebatecamp.com"+window.location.pathname);
+    preRegistrationDiv.style.pointerEvents = "none";
+    // Prod = bergendebate.com, staging = webflow.io — pick from current page
+    var SITE_HOST = window.location.origin;
     var cancelUrl = new URL(window.location.href);
     //console.log(window.location.href)
-    cancelUrl.searchParams.append("returnType", "back");
+    cancelUrl.searchParams.set("returnType", "back");
     //console.log(cancelUrl)
     var checkOutLocalData = localStorage.getItem("checkOutData");
     if (checkOutLocalData == undefined) {
+      this.resetSubmitClassButtons();
       return;
     }
     checkOutLocalData = JSON.parse(checkOutLocalData);
@@ -1283,14 +1680,17 @@ class classDetailsStripe extends parentLogin {
       source: "cart_page",
       amount: finalPrice,
       applyCredit: applyCredit,
+      // Stripe success lands on this host's payment-confirmation page
       successUrl: encodeURI(
-        "https://www.bergendebate.com/payment-confirmation?type=Academic&programName=" +
+        SITE_HOST +
+        "/payment-confirmation?type=Academic&programName=" +
         label +
         "&pType=" +
         type
       ),
+      // Cancel returns to this page; local file:// falls back to confirmation
       cancelUrl: cancelUrl.href.includes("file:///")
-        ? "https://www.bergendebate.com/payment-confirmation"
+        ? SITE_HOST + "/payment-confirmation"
         : cancelUrl.href,
     };
 
@@ -1319,17 +1719,12 @@ class classDetailsStripe extends parentLogin {
 
       //console.log('Data !!!!!', data)
       //return;
-      var xhr = new XMLHttpRequest();
       var $this = this;
-      xhr.open(
-        "POST",
-        "https://nqxxsp0jzd.execute-api.us-east-1.amazonaws.com/prod/camp/checkoutUrlForStandard",
-        true
-      );
-      xhr.withCredentials = false;
-      xhr.send(JSON.stringify(data));
-      xhr.onload = function () {
-        let responseText = JSON.parse(xhr.responseText);
+      bdcFetch(`${window.BDC_API.paymentCheckout}checkoutUrlForStandard`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(data)
+      }).then(function (response) { return response.json(); }).then(function (responseText) {
         //console.log('responseText', responseText)
         if (responseText.success) {
           $this.$checkoutData = responseText;
@@ -1351,13 +1746,13 @@ class classDetailsStripe extends parentLogin {
         } else {
           window.location.href = 'https://www.bergendebate.com/portal/dashboard';
         }
-      }
-    };
+      });
+    }
   }
 
   initSupplementaryPayment(data, type) {
     // Create the POST request
-    fetch("https://nqxxsp0jzd.execute-api.us-east-1.amazonaws.com/prod/camp/checkoutUrlForUpsellProgram", {
+    bdcFetch(`${window.BDC_API.paymentCheckout}checkoutUrlForUpsellProgram`, {
       method: "POST", // Specify the method
       headers: {
         "Content-Type": "application/json", // Specify the content type
@@ -1428,15 +1823,20 @@ class classDetailsStripe extends parentLogin {
           paymentMethodsDiv.classList.add("hide");
         } else if ($this.$isCheckoutFlow == "Bundle-Purchase") {
           pre_registration_btn.classList.remove("hide");
+          pre_registration_btn.style.display = "";
+          submitClassPayment.style.display = "none";
           // Hide payment methods for bundle purchase and not as supplementary program
           var upsellProgramIds = $this.getSelectedBundleProgram();
           if (upsellProgramIds.length == 0 && $this.selectedBriefs.length == 0) {
             paymentMethodsDiv.classList.add("hide");
-            submitClassPayment.style.display = "block";
           } else {
             paymentMethodsDiv.classList.remove("hide");
-            submitClassPayment.style.display = "none";
           }
+          // Swap to Pay Now (#submit-class) if the bundle is already added
+          // (e.g. after back navigation restore).
+          $this._syncBundlePurchaseCheckoutButton(
+            $this._isBundleFullyAdded()
+          );
         } else {
           paymentMethodsDiv.classList.remove("hide");
         }
@@ -1511,15 +1911,100 @@ class classDetailsStripe extends parentLogin {
     });
   }
 
-  // Add student data before checkout url created in database
-  AddStudentData() {
+  // Deepest element that actually holds the message text, so we only touch
+  // the text node and leave icons/other markup inside the banner untouched.
+  _findWarningTextTarget(el) {
+    for (var i = 0; i < el.children.length; i++) {
+      var child = el.children[i];
+      if (child.textContent && child.textContent.trim()) {
+        return this._findWarningTextTarget(child);
+      }
+    }
+    return el;
+  }
+  // Shows the shared checkout warning banner (e.g. STUDENT_EMAIL_IS_PARENT).
+  // Clones the original Webflow-styled node so its markup/classes stay
+  // untouched, only swapping in the API message text on the clone.
+  showWarningMessage(message) {
+    var currentEl = document.querySelector(".warning-message-wapper");
+    if (!currentEl) {
+      return;
+    }
+    if (!this._warningTemplate) {
+      this._warningTemplate = currentEl.cloneNode(true);
+    }
+    var clone = this._warningTemplate.cloneNode(true);
+    this._findWarningTextTarget(clone).textContent = message;
+    currentEl.parentNode.replaceChild(clone, currentEl);
+    clone.style.display = "flex";
+  }
+  hideWarningMessage() {
+    var warningEl = document.querySelector(".warning-message-wapper");
+    if (!warningEl) {
+      return;
+    }
+    warningEl.style.display = "none";
+  }
+  _savedCheckoutStudentProfiles() {
+    if (Array.isArray(this._checkoutStudentProfiles) && this._checkoutStudentProfiles.length) {
+      return this._checkoutStudentProfiles;
+    }
+    var selectBox = document.getElementById("existing-students");
+    if (selectBox && Array.isArray(selectBox._filterData)) {
+      return selectBox._filterData;
+    }
+    return [];
+  }
+  _studentEmailMatchesSavedProfile(email) {
+    var want = String(email || "").trim().toLowerCase();
+    if (!want) return false;
+    return this._savedCheckoutStudentProfiles().some(function (profile) {
+      return String((profile && (profile.studentEmail || profile.email)) || "").trim().toLowerCase() === want;
+    });
+  }
+  _markRestoredFamilyStudent() {
+    var emailEl = document.getElementById("Student-Email");
+    if (!emailEl || !this._studentEmailMatchesSavedProfile(emailEl.value)) {
+      return;
+    }
+    // Page-load restore can refill a student already in the family with prevStudent=No.
+    this._editingExistingStudent = true;
+    var prevStudent = document.getElementById("prevStudent");
+    if (prevStudent) prevStudent.value = "Yes";
+  }
+  // prevStudent must be Yes when the email already belongs to this family, or createCheckoutId 400s.
+  _resolvePrevStudentValue() {
+    var prevStudent = document.getElementById("prevStudent");
+    var raw = prevStudent && prevStudent.value != null ? String(prevStudent.value).trim() : "";
+    var emailEl = document.getElementById("Student-Email");
+    var heading = document.getElementById("form-heading");
+    var headingText = heading && heading.textContent ? heading.textContent.trim() : "";
+    if (this._editingExistingStudent || /edit student profile/i.test(headingText) || this._studentEmailMatchesSavedProfile(emailEl && emailEl.value)) {
+      this._editingExistingStudent = true;
+      if (prevStudent) prevStudent.value = "Yes";
+      return "Yes";
+    }
+    return raw;
+  }
+  _studentFormMissingRequired() {
+    var ids = ["Student-First-Name", "Student-Last-Name", "Student-Email", "Student-Grade", "Student-School", "Student-Gender", "prevStudent"];
+    for (var i = 0; i < ids.length; i++) {
+      var el = document.getElementById(ids[i]);
+      if (!el || String(el.value || "").trim() === "") return true;
+    }
+    return false;
+  }
+  // Add student data before checkout url created in database.
+  // Returns a Promise<boolean> resolving true only when createCheckoutId
+  // succeeds, so callers can block navigation to the next step until it settles.
+  async AddStudentData() {
+    this.hideWarningMessage();
     var studentFirstName = document.getElementById("Student-First-Name");
     var studentLastName = document.getElementById("Student-Last-Name");
     var studentEmail = document.getElementById("Student-Email");
     var studentGrade = document.getElementById("Student-Grade");
     var studentSchool = document.getElementById("Student-School");
     var studentGender = document.getElementById("Student-Gender");
-    var prevStudent = document.getElementById("prevStudent");
 
     //Utm Source
     let localUtmSource = localStorage.getItem("utm_source");
@@ -1528,10 +2013,34 @@ class classDetailsStripe extends parentLogin {
     register_btn_card.forEach((e) => {
       e.innerHTML = "Processing...";
     });
+    var resetRegisterButtons = function () {
+      register_btn_card.forEach((e) => {
+        if (e.classList.contains("option_b_card")) {
+          e.innerHTML = "Register via Credit Card (Has Fee)";
+        } else if (e.classList.contains("option_b_bt")) {
+          e.innerHTML = "Register via Bank Transfer";
+        } else {
+          e.innerHTML = "Register";
+        }
+      });
+    };
+    try {
+      var profiles = await this.loadCheckoutStudentProfiles();
+      if (Array.isArray(profiles) && profiles.length) {
+        this._checkoutStudentProfiles = profiles;
+      }
+    } catch (e) {}
+    var prevStudentValue = this._resolvePrevStudentValue();
+    // Empty Create New Student must not hit createCheckoutId.
+    if (this._studentFormMissingRequired()) {
+      this.showWarningMessage("Please fill in the student details before continuing.");
+      resetRegisterButtons();
+      return false;
+    }
     //var cancelUrl = new URL("https://www.nsdebatecamp.com"+window.location.pathname);
     var cancelUrl = new URL(window.location.href);
     //console.log(window.location.href)
-    cancelUrl.searchParams.append("returnType", "back");
+    cancelUrl.searchParams.set("returnType", "back");
     //console.log(cancelUrl)
     var data = {
       email: this.accountEmail,
@@ -1541,7 +2050,7 @@ class classDetailsStripe extends parentLogin {
       grade: studentGrade.value,
       school: studentSchool.value,
       gender: studentGender.value,
-      prevStudent: prevStudent.value,
+      prevStudent: prevStudentValue,
       levelId: this.levelId,
       device: /Mobi|Android/i.test(navigator.userAgent) ? "Mobile" : "Desktop",
       deviceUserAgent: navigator.userAgent,
@@ -1560,47 +2069,70 @@ class classDetailsStripe extends parentLogin {
 
     //console.log('Data !!!!!', data)
     //return;
-    var xhr = new XMLHttpRequest();
     var $this = this;
-    xhr.open(
-      "POST",
-      "https://nqxxsp0jzd.execute-api.us-east-1.amazonaws.com/prod/camp/createCheckoutId",
-      true
-    );
-    xhr.withCredentials = false;
-    xhr.send(JSON.stringify(data));
-    xhr.onload = function () {
-      let responseText = JSON.parse(xhr.responseText);
-      //console.log('responseText', responseText)
-      if (responseText.success) {
-        $this.$checkoutData = responseText;
-        //Storing data in local storage
-        data.checkoutData = responseText;
-        $this.updateCheckOutData(data);
-        //localStorage.setItem("checkOutData", JSON.stringify(data));
-        register_btn_card.forEach((e) => {
-          e.innerHTML = "Register";
-          if (e.classList.contains("option_b_card")) {
-            e.innerHTML = "Register via Credit Card (Has Fee)";
-          } else if (e.classList.contains("option_b_bt")) {
-            e.innerHTML = "Register via Bank Transfer";
-          } else {
-            e.innerHTML = "Register";
+    return new Promise(function (resolve) {
+      bdcFetch(`${window.BDC_API.paymentCheckout}createCheckoutId`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(data)
+      }).then(function (response) {
+        return response.text().then(function (rawText) {
+          var responseText;
+          try {
+            responseText = JSON.parse(rawText);
+          } catch (e) {
+            responseText = {};
           }
+          //console.log('responseText', responseText)
+
+          // API error (e.g. 400 STUDENT_EMAIL_IS_PARENT) — surface message, keep user on this step.
+          if (response.status >= 400 || responseText.success === false) {
+            $this.showWarningMessage(responseText.message || "Something went wrong. Please try again.");
+            resetRegisterButtons();
+            resolve(false);
+            return;
+          }
+
+          if (responseText.success) {
+            $this.$checkoutData = responseText;
+            //Storing data in local storage
+            data.checkoutData = responseText;
+            $this.updateCheckOutData(data);
+            //localStorage.setItem("checkOutData", JSON.stringify(data));
+            resetRegisterButtons();
+            resolve(true);
+            return;
+          }
+
+          resolve(false);
         });
-      }
-    };
+      }).catch(function () {
+        $this.showWarningMessage("Something went wrong. Please try again.");
+        resetRegisterButtons();
+        resolve(false);
+      });
+    });
   }
 
-  showSemesterBundleModal() {
+  showSemesterBundleModal(forceOpen) {
+    const hasValidUpsells = this._getBannerAutoUpsellPrograms().length > 0;
+    if (!hasValidUpsells) {
+      this.hideUpsellModalAndData();
+      return;
+    }
     const check_semester_bundle = this.checkSemesterBundleModalOpen();
     if (check_semester_bundle) {
-      return;
+      if (forceOpen !== true) {
+        return;
+      }
     }
 
     const semesterBundleModal = document.getElementById(
       "semester-bundle-modal"
     );
+    if (!semesterBundleModal) {
+      return;
+    }
     semesterBundleModal.classList.add("show");
     semesterBundleModal.style.display = "flex";
   }
@@ -1631,20 +2163,226 @@ class classDetailsStripe extends parentLogin {
       });
     }
 
-    learnMore.addEventListener("click", function () {
-      semesterBundleModal.classList.add("show");
-      semesterBundleModal.style.display = "flex";
-    });
+    if (learnMore) {
+      learnMore.addEventListener("click", function (event) {
+        console.log("learnMore clicked");
+        event.preventDefault();
+        $this.showSemesterBundleModal(true);
+      });
+    }
+    if (!this._learnMoreDelegatedBound) {
+      document.addEventListener("click", function (event) {
+        const learnMoreTarget = event.target.closest("#learn-more, [data-upSell='learn-more']");
+        if (!learnMoreTarget) {
+          return;
+        }
+        event.preventDefault();
+        $this.showSemesterBundleModal(true);
+      });
+      this._learnMoreDelegatedBound = true;
+    }
 
     //$this.addToCart();
     //$this.handleUpSellSelection();
   }
-  closeModal(modal) {
+  closeModal(modal, persistDismissal = true) {
     if (modal) {
-      document.cookie = "bundleModalClosed=" + encodeURIComponent(new Date().toISOString()) + "; path=/";
+      if (persistDismissal) {
+        document.cookie = "bundleModalClosed=" + encodeURIComponent(new Date().toISOString()) + "; path=/";
+      }
+      modal.classList.remove("show");
+      modal.style.display = "none";
+      // After upsell closes, show already-enrolled modal if flagged
+      const semesterBundleModal = document.getElementById("semester-bundle-modal");
+      if (semesterBundleModal && modal === semesterBundleModal) {
+        this._tryShowPendingAlreadyEnrolledModal();
+      }
+    }
+  }
+
+  // True when student matched a pre-registered bundle program
+  _isPreRegistrationStudentSelected() {
+    return !!this.$selectedBundleProgram;
+  }
+
+  // Read email and full name from student details form
+  _getStudentEnrolledCheckParams() {
+    const studentFirstName = document.getElementById("Student-First-Name");
+    const studentLastName = document.getElementById("Student-Last-Name");
+    const studentEmail = document.getElementById("Student-Email");
+    if (!studentEmail || !studentFirstName || !studentLastName) {
+      return null;
+    }
+    const email = (studentEmail.value || "").trim();
+    const name = `${(studentFirstName.value || "").trim()} ${(studentLastName.value || "").trim()}`.trim();
+    if (!email || !name) {
+      return null;
+    }
+    return { email, name };
+  }
+
+  // Call studentEnrolled API; set pending flag when enrolled: true
+  async checkStudentEnrolled() {
+    const params = this._getStudentEnrolledCheckParams();
+    if (!params) {
+      this._pendingAlreadyEnrolledModal = false;
+      return false;
+    }
+    try {
+      const query = `studentEnrolled?studentEmail=${encodeURIComponent(params.email)}&name=${encodeURIComponent(params.name)}`;
+      const response = await bdcFetch(
+        `${window.BDC_API.paymentCheckout}${query}`
+      );
+      if (!response.ok) {
+        this._pendingAlreadyEnrolledModal = false;
+        return false;
+      }
+      const data = await response.json();
+      if (data && data.enrolled === true) {
+        this._pendingAlreadyEnrolledModal = true;
+        this._alreadyEnrolledStudentName = params.name;
+        return true;
+      }
+      this._pendingAlreadyEnrolledModal = false;
+      return false;
+    } catch (error) {
+      console.error("Error checking student enrollment:", error);
+      this._pendingAlreadyEnrolledModal = false;
+      return false;
+    }
+  }
+
+  // Show #already-enrolled-modal and fill .enrolled-student-name
+  showAlreadyEnrolledModal() {
+    const modal = document.getElementById("already-enrolled-modal");
+    if (!modal) {
+      return;
+    }
+    const nameEl = modal.querySelector(".enrolled-student-name");
+    if (nameEl) {
+      nameEl.textContent = this._alreadyEnrolledStudentName || "This student";
+    }
+    const modalBg = document.getElementById("enrolled-modal-bg");
+    modal.classList.add("show");
+    modal.style.display = "flex";
+    if (modalBg) {
+      modalBg.setAttribute("aria-hidden", "false");
+    }
+  }
+
+  // Hide #already-enrolled-modal
+  closeAlreadyEnrolledModal() {
+    const modal = document.getElementById("already-enrolled-modal");
+    const modalBg = document.getElementById("enrolled-modal-bg");
+    if (modal) {
       modal.classList.remove("show");
       modal.style.display = "none";
     }
+    if (modalBg) {
+      modalBg.setAttribute("aria-hidden", "true");
+    }
+  }
+
+  // "No, Go Back" and X — return to student details step
+  _goBackToStudentDetailsFromEnrolledModal() {
+    this.closeAlreadyEnrolledModal();
+    this._pendingAlreadyEnrolledModal = false;
+    this.activeBreadCrumb("student-details");
+    this.activateDiv("checkout_student_details");
+    this.displayStudentInfo("none");
+    this.displayTopicData("none");
+  }
+
+  // "Yes" — dismiss warning and continue checkout
+  _continueFromAlreadyEnrolledModal() {
+    this.closeAlreadyEnrolledModal();
+    this._pendingAlreadyEnrolledModal = false;
+  }
+
+  // Called when upsell modal closes (X, no thanks, add to cart)
+  _tryShowPendingAlreadyEnrolledModal() {
+    if (!this._pendingAlreadyEnrolledModal) {
+      return;
+    }
+    this.showAlreadyEnrolledModal();
+  }
+
+  // Called on Next when upsell modal never opened
+  _tryShowAlreadyEnrolledIfUpsellSkipped() {
+    if (!this._pendingAlreadyEnrolledModal) {
+      return;
+    }
+    if (!this.checkSemesterBundleModalOpen()) {
+      this.showAlreadyEnrolledModal();
+    }
+  }
+
+  // Bind close, Go Back, and Yes buttons (once)
+  bindAlreadyEnrolledModalEvents() {
+    if (this._alreadyEnrolledModalBound) {
+      return;
+    }
+    const modal = document.getElementById("already-enrolled-modal");
+    if (!modal) {
+      return;
+    }
+    this._alreadyEnrolledModalBound = true;
+    const $this = this;
+
+    const closeBtn = document.getElementById("enrolled-modal-close");
+    let goBackBtn = modal.querySelector('#enrolled-modal-go-back');
+    let yesBtn = modal.querySelector('#enrolled-modal-yes');
+    const buttonContainer = modal.querySelector(".button-container");
+    if (buttonContainer) {
+      const buttons = buttonContainer.querySelectorAll("a, button, .w-button");
+      if (!goBackBtn && buttons.length > 0) {
+        goBackBtn = buttons[0];
+      }
+      if (!yesBtn && buttons.length > 1) {
+        yesBtn = buttons[1];
+      }
+    }
+
+    if (closeBtn) {
+      closeBtn.addEventListener("click", function (event) {
+        event.preventDefault();
+        $this._goBackToStudentDetailsFromEnrolledModal();
+      });
+    }
+    if (goBackBtn) {
+      goBackBtn.addEventListener("click", function (event) {
+        event.preventDefault();
+        $this._goBackToStudentDetailsFromEnrolledModal();
+      });
+    }
+    if (yesBtn) {
+      yesBtn.addEventListener("click", function (event) {
+        event.preventDefault();
+        $this._continueFromAlreadyEnrolledModal();
+      });
+    }
+  }
+
+  // Hides upsell modal and data sections when upsell API fails.
+  hideUpsellModalAndData() {
+    const semesterBundleModal = document.getElementById("semester-bundle-modal");
+    // Programmatic hide should not mark modal as user-dismissed.
+    this.closeModal(semesterBundleModal, false);
+    // Ensure stale dismissal cookie does not block next valid modal open.
+    document.cookie = "bundleModalClosed=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/";
+    const selectors = [
+      "[data-upSell='card-container']",
+      "[data-upSell='modal-card-container']",
+      ".banner-price-flex-wapper",
+      ".banner-price-flex-wrapper",
+      ".payment-gateway-banner.summer.banner-discount",
+      ".payment-gateway-banner",
+    ];
+    selectors.forEach((selector) => {
+      document.querySelectorAll(selector).forEach((el) => {
+        el.style.display = "none";
+      });
+    });
   }
   activeBreadCrumb(activeId) {
     let breadCrumbList = document.querySelectorAll(" ul.c-stepper li");
@@ -1654,24 +2392,13 @@ class classDetailsStripe extends parentLogin {
 
   checkSemesterBundleModalOpen() {
     let isOpen = false;
-    // check for core program checkbox and upsell program checkbox checked. selected leanght should be greater than 2.
-    const checkedBundleCheckboxes = Array.from(document.querySelectorAll(".bundleProgram:checked"));
-    if (checkedBundleCheckboxes.length > 2) {
+    const semesterBundleModal = document.getElementById("semester-bundle-modal");
+    if (
+      semesterBundleModal &&
+      semesterBundleModal.classList.contains("show") &&
+      semesterBundleModal.style.display !== "none"
+    ) {
       isOpen = true;
-    }
-    // check bundleModalClosed cookie date time for 1 hour. no need to show if less then 1 hour
-    const bundleModalClosed = document.cookie
-      .split("; ")
-      .find((row) => row.startsWith("bundleModalClosed="));
-    if (bundleModalClosed) {
-      const closedTime = new Date(
-        decodeURIComponent(bundleModalClosed.split("=")[1])
-      );
-      const currentTime = new Date();
-      const oneHour = 60 * 60 * 1000;
-      if (currentTime - closedTime < oneHour) {
-        isOpen = true;
-      }
     }
     return isOpen;
   }
@@ -1679,45 +2406,115 @@ class classDetailsStripe extends parentLogin {
 
 
   addToCart() {
-    const addToCartButtons = document.querySelectorAll(".add-to-cart");
+    if (this._addToCartDelegatedBound) {
+      return;
+    }
+    this._addToCartDelegatedBound = true;
     var $this = this;
-    addToCartButtons.forEach((button) => {
-      button.addEventListener("click", function (event) {
-        // Select all 'add-to-card' buttons
-        // bundleProgram checkbox
-        const checkboxes = document.querySelectorAll(".bundleProgram");
-        checkboxes.forEach((checkbox) => {
-          if (checkbox.checked) {
-            // Toggle the checkbox state
-            //checkbox.checked = !checkbox.checked;
-            let upsellProgramId = parseInt(checkbox.getAttribute("programDetailId"));
-            // upsellProgramId already available in selectProgramData don't update the amount
-            var suppProIdE = document.getElementById("suppProIds");
-            let selectedIds = JSON.parse(suppProIdE.value);
-            //if (!selectedIds.includes(upsellProgramId)) {
-            $this.updateAmount(checkbox.value);
-            //}
-          }
-        });
-        // Update the button text based on the checkbox state
-        button.textContent = Array.from(checkboxes).some(checkbox => checkbox.checked) ? "Update Cart" : "Add to Cart";
-        // Optional: Add or remove a disabled class (if needed)
-        button.classList.toggle("disabled", Array.from(checkboxes).some(checkbox => checkbox.checked));
-        button.classList.toggle("active", Array.from(checkboxes).some(checkbox => checkbox.checked));
-        // Close the modal after adding to cart
-        const semesterBundleModal = document.getElementById("semester-bundle-modal");
-        $this.closeModal(semesterBundleModal);
-        // Scroll to top after closing the modal
+    const addToCartSelector = ".add-to-cart, .bundle-add-to-cart, .Button-wine-red, .button-wine-red";
+    document.addEventListener("click", function (event) {
+      const button = event.target.closest(addToCartSelector);
+      if (!button) {
+        return;
+      }
+      const isWineRedButton =
+        button.classList.contains("Button-wine-red") ||
+        button.classList.contains("button-wine-red");
+
+      const apiUpsellPrograms = $this._getBannerAutoUpsellPrograms();
+      if (isWineRedButton && apiUpsellPrograms.length === 0) {
+        return;
+      }
+
+      const coreId = $this.$coreData && $this.$coreData.upsellProgramId;
+      const selectedById = new Set(
+        (Array.isArray($this.$selectedProgram) ? $this.$selectedProgram : [])
+          .map((program) => program && program.upsellProgramId)
+          .filter((id) => id != null)
+      );
+
+      if (isWineRedButton) {
+        event.preventDefault();
+        const bannerProgramIds = apiUpsellPrograms
+          .map((p) => p && p.upsellProgramId)
+          .filter((id) => id != null && id !== coreId);
+        const allBannerUpsellsSelected =
+          bannerProgramIds.length > 0 &&
+          bannerProgramIds.every((id) => selectedById.has(id));
+
+        if (allBannerUpsellsSelected) {
+          bannerProgramIds.forEach((id) => {
+            $this.removeSuppProgram(id);
+          });
+        } else {
+          const allProgramCheckboxes = Array.from(document.querySelectorAll(".bundleProgram"));
+          const upsellCheckboxes = allProgramCheckboxes.filter((checkbox) => !checkbox.disabled);
+          upsellCheckboxes.forEach((checkbox) => {
+            if (!checkbox.checked) {
+              checkbox.checked = true;
+            }
+            checkbox.dispatchEvent(new Event("change", { bubbles: true }));
+          });
+          button.classList.remove("disabled");
+          button.classList.add("active");
+        }
+
+        const semesterBundleModalWine = document.getElementById("semester-bundle-modal");
+        $this.closeModal(semesterBundleModalWine);
         window.scrollTo({ top: 0, behavior: "smooth" });
-        // Update tab
-        let paymentTab = document.querySelectorAll(".payment-cards-tab-link");
-        paymentTab[0].click();
+
+        let paymentTabWine = document.querySelectorAll(".payment-cards-tab-link");
+        if (paymentTabWine.length > 0) {
+          paymentTabWine[0].click();
+        }
+        $this.updateAmount(0);
         $this.hideShowNewStudentFee("none");
         $this.disableEnableBuyNowButton();
-        window.scrollTo({ top: 0, behavior: "smooth" });
-        $this.updateCheckOutData({ upsellProgramIds: $this.$selectedProgram.map(item => item.upsellProgramId), suppPro: $this.$suppPro, selectedProgram: $this.$selectedProgram });
+        $this.updateCheckOutData({
+          upsellProgramIds: $this.$selectedProgram.map(item => item.upsellProgramId),
+          suppPro: $this.$suppPro,
+          selectedProgram: $this.$selectedProgram
+        });
         $this.$oldSelectedProgram = $this.$selectedProgram;
+        return;
+      }
+
+      event.preventDefault();
+      const allProgramCheckboxes = Array.from(document.querySelectorAll(".bundleProgram"));
+      // Keep core out of auto-select by ignoring disabled (core) rows.
+      const upsellCheckboxes = allProgramCheckboxes.filter((checkbox) => !checkbox.disabled);
+
+      // Always re-apply full bundle selection on button click so any removed
+      // future session (e.g. Winter/Spring) is added back and reflected in the
+      // top-right order summary through the same checkbox change flow.
+      upsellCheckboxes.forEach((checkbox) => {
+        if (!checkbox.checked) {
+          checkbox.checked = true;
+        }
+        checkbox.dispatchEvent(new Event("change", { bubbles: true }));
       });
+
+      button.textContent = "Add to Cart";
+      button.classList.remove("disabled");
+      button.classList.add("active");
+
+      const semesterBundleModal = document.getElementById("semester-bundle-modal");
+      $this.closeModal(semesterBundleModal);
+      window.scrollTo({ top: 0, behavior: "smooth" });
+
+      let paymentTab = document.querySelectorAll(".payment-cards-tab-link");
+      if (paymentTab.length > 0) {
+        paymentTab[0].click();
+      }
+      $this.updateAmount(0);
+      $this.hideShowNewStudentFee("none");
+      $this.disableEnableBuyNowButton();
+      $this.updateCheckOutData({
+        upsellProgramIds: $this.$selectedProgram.map(item => item.upsellProgramId),
+        suppPro: $this.$suppPro,
+        selectedProgram: $this.$selectedProgram
+      });
+      $this.$oldSelectedProgram = $this.$selectedProgram;
     });
   }
 
@@ -2093,6 +2890,54 @@ class classDetailsStripe extends parentLogin {
   }
 
 
+  // Toggles between the "pick a saved student" dropdown and the "create a new
+  // student" form based on whether getCheckoutStudentProfiles returned any data.
+  _toggleStudentProfileUI(hasStudents) {
+    var dropdownWrapper = document.querySelector('.student-dropdown-wapper');
+    var createAccountWrapper = document.querySelector('.create-account-wapper');
+    if (dropdownWrapper) {
+      dropdownWrapper.style.display = hasStudents ? 'block' : 'none';
+    }
+    if (createAccountWrapper) {
+      createAccountWrapper.style.display = hasStudents ? 'none' : 'flex';
+    }
+    if (!hasStudents) {
+      var formHeading = document.getElementById('form-heading');
+      if (formHeading) {
+        formHeading.textContent = 'Create New Student Profile';
+      }
+    }
+  }
+  // Clears the student form and switches the UI into "create new student"
+  // mode when the user picks "+ Create New Student" from the saved-profiles
+  // dropdown instead of an existing student.
+  _resetStudentFormForNewStudent() {
+    localStorage.removeItem('checkOutBasicData');
+    this._editingExistingStudent = false;
+    var studentFirstName = document.getElementById('Student-First-Name');
+    var studentLastName = document.getElementById('Student-Last-Name');
+    var studentEmail = document.getElementById('Student-Email');
+    var studentGrade = document.getElementById('Student-Grade');
+    var studentSchool = document.getElementById('Student-School');
+    var studentGender = document.getElementById('Student-Gender');
+    var prevStudent = document.getElementById('prevStudent');
+    if (studentFirstName) studentFirstName.value = '';
+    if (studentLastName) studentLastName.value = '';
+    if (studentEmail) studentEmail.value = '';
+    if (studentGrade) studentGrade.value = '';
+    if (studentSchool) studentSchool.value = '';
+    if (studentGender) studentGender.value = '';
+    if (prevStudent) prevStudent.value = '';
+
+    document.querySelectorAll('.selected-student-heading').forEach(function (el) {
+      el.textContent = 'Already have a student registered?';
+    });
+    this._setSelectedStudentText('Search and select from your existing students instead.');
+    var formHeading = document.getElementById('form-heading');
+    if (formHeading) {
+      formHeading.textContent = 'Create New Student Profile';
+    }
+  }
   //updateOldStudentList
   async updateOldStudentList(data) {
     const selectBox = document.getElementById("existing-students");
@@ -2102,17 +2947,17 @@ class classDetailsStripe extends parentLogin {
       if ($this.$allBundlePrograms.length > 0 && $this.$isCheckoutFlow == "Bundle-Purchase") {
         data = $this.$allBundlePrograms;
       } else {
-        data = await this.fetchData(
-          "getAllPreviousStudents/" + this.webflowMemberId + "/all",
-          this.typeFBaseUrl
-        );
+        data = await this.loadCheckoutStudentProfiles();
       }
       //finding unique value and sorting by firstName
-      if (data == "No data Found" || data.length == 0) {
+      if (data == "No data Found" || !Array.isArray(data) || data.length == 0) {
         selectBox.disabled = true;
         selectBox.innerHTML = '<option value="">No previous students found</option>';
+        $this._toggleStudentProfileUI(false);
         return;
       }
+      // Saved students found: show the dropdown, hide the "create new student" form
+      $this._toggleStudentProfileUI(true);
       data = data.filter(i => i.studentName != null && i.studentName != undefined && i.studentName != "");
       const filterData = data
         .filter(
@@ -2135,37 +2980,45 @@ class classDetailsStripe extends parentLogin {
 
       // Add new options from the API data
       filterData.forEach((item, index) => {
-        let checkBundle = this.checkStudentBundleProgram({ firstName: item.studentName.split(" ")[0], lastName: item.studentName.split(" ")[1] });
+        var nameParts = (item.studentName || "").trim().split(/\s+/);
+        let checkBundle = this.checkStudentBundleProgram({
+          firstName: nameParts[0] || "",
+          lastName: nameParts.slice(1).join(" ") || "",
+        });
         let checkBundleLabel = (checkBundle) ? " - Pre-registration available" : "";
         let checkBundleIconClass = (checkBundle) ? "pre-reg-available" : "normal-reg-available";
+        var itemGrade = item.studentGrade || item.grade || "";
         const option = document.createElement("option");
         option.value = index;
         option.classList.add(checkBundleIconClass);
         //option.textContent = `${item.studentName+" ("+item.studentEmail+")"}`;
-        option.textContent = `${item.studentName}${checkBundleLabel}`;
+        option.textContent = `${item.studentName}${itemGrade ? " (" + itemGrade + ")" : ""}${checkBundleLabel}`;
         option.setAttribute("data-check-bundle", checkBundle ? "true" : "false");
         option.setAttribute("data-student-name", item.studentName);
+        option.setAttribute("data-student-grade", itemGrade);
         selectBox.appendChild(option);
       });
 
       // Create custom styled dropdown with styled options
       this.createCustomSelectDisplay(selectBox, filterData);
       selectBox.addEventListener("change", function (event) {
-        var checkoutJson = localStorage.getItem("checkOutBasicData");
-        let studentName = filterData[event.target.value].studentName.split(
-          " ",
-          2
-        );
+        if (event.target.value === "") {
+          return;
+        }
+        var selected = filterData[event.target.value];
+        if (!selected) {
+          return;
+        }
+        var nameParts = (selected.studentName || "").trim().split(/\s+/);
         var data = {
-          studentEmail: filterData[event.target.value].studentEmail,
-          firstName: studentName[0],
-          lastName: studentName[1],
-          grade: filterData[event.target.value].studentGrade,
-          school: filterData[event.target.value].school,
-          gender: filterData[event.target.value].gender,
-          prevStudent: filterData[event.target.value].prevStudent
-            ? filterData[event.target.value].prevStudent
-            : "",
+          studentEmail: selected.studentEmail || "",
+          parentEmail: selected.parentEmail || $this.accountEmail || "",
+          firstName: nameParts[0] || "",
+          lastName: nameParts.slice(1).join(" ") || "",
+          grade: selected.studentGrade || selected.grade || "",
+          school: selected.school || "",
+          gender: selected.gender || "",
+          prevStudent: selected.prevStudent ? selected.prevStudent : "",
         };
         // match studentEmail with allBundlePrograms studentEmail and assign match bundle program as a selectedBundleProgram 
         const matchedProgram = $this.$allBundlePrograms.find(
@@ -2183,7 +3036,11 @@ class classDetailsStripe extends parentLogin {
         }
 
         localStorage.setItem("checkOutBasicData", JSON.stringify(data));
+        // Legacy dropdown pick is still an existing profile — same prevStudent=Yes rule.
+        $this._editingExistingStudent = true;
         $this.updateBasicData('old_student');
+        var selectedGrade = selected.studentGrade || selected.grade || "";
+        $this._markStudentSelected((selected.studentName || "") + (selectedGrade ? " (" + selectedGrade + ")" : ""));
       });
     } catch (error) {
       console.error("Error fetching API data:", error);
@@ -2191,9 +3048,31 @@ class classDetailsStripe extends parentLogin {
       // Handle errors (optional)
       selectBox.innerHTML =
         '<option value="">Student Details not available</option>';
+      $this._toggleStudentProfileUI(false);
     }
   }
+  // Inject the custom-select CSS once so layout stays stable even if the
+  // Webflow page lacks these rules: native select is removed from flow and
+  // the open options panel floats as an overlay so nothing below it shifts.
+  _ensureCustomSelectStyles() {
+    if (document.getElementById('custom-select-shift-fix')) {
+      return;
+    }
+    var style = document.createElement('style');
+    style.id = 'custom-select-shift-fix';
+    style.textContent =
+      '.custom-select-display-wrapper{position:relative;}' +
+      '.custom-select-hidden{display:none !important;}' +
+      '.custom-select-dropdown{position:absolute;top:100%;left:0;right:0;z-index:50;}' +
+      '.custom-select-dropdown:not(.show){display:none;}' +
+      '.custom-select-option-default{pointer-events:none;cursor:default;opacity:0.6;}' +
+      '.custom-select-option.custom-select-option-create{cursor:pointer;transition:background-color 0.15s ease;}' +
+      '.custom-select-option.custom-select-option-create:hover{background-color:#efe3e4;}';
+    document.head.appendChild(style);
+  }
   createCustomSelectDisplay(selectBox, filterData) {
+    // Guarantee shift-proof styles regardless of Webflow page CSS
+    this._ensureCustomSelectStyles();
     // Inject CSS styles into head if not already present
 
     // Remove existing custom display wrapper if it exists
@@ -2235,32 +3114,39 @@ class classDetailsStripe extends parentLogin {
     displayDiv.appendChild(arrowIcon);
     wrapper.appendChild(dropdownOptions);
 
-    // Function to create option HTML with styled checkBundleLabel
+    // Function to create option HTML with styled checkBundleLabel and grade
     const createOptionHTML = (option) => {
       const hasCheckBundle = option.getAttribute('data-check-bundle') === 'true';
       const studentName = option.getAttribute('data-student-name') || option.textContent;
+      const studentGrade = option.getAttribute('data-student-grade');
+      const gradeHTML = studentGrade ? ` <span class="label-grade">(${studentGrade})</span>` : '';
+      const bundleHTML = hasCheckBundle ? '<span class="custom-select-bundle-label"> - Pre-registration available</span>' : '';
 
-      if (hasCheckBundle) {
-        return `${studentName}<span class="custom-select-bundle-label"> - Pre-registration available</span>`;
-      } else {
-        return studentName;
-      }
+      return `${studentName}${gradeHTML}${bundleHTML}`;
+    };
+
+    // Divider line matching the design's <hr class="border-bottom pro-margin-bottom">
+    const createOptionDivider = () => {
+      const hr = document.createElement('hr');
+      hr.style.borderWidth = '1px 0px 0px';
+      hr.style.borderStyle = 'solid none none';
+      hr.style.borderColor = 'rgb(229, 231, 235) currentcolor currentcolor';
+      hr.style.borderImage = 'initial';
+      hr.style.marginTop = '2px';
+      return hr;
     };
 
     // Function to build dropdown options
     const buildDropdownOptions = () => {
       dropdownOptions.innerHTML = '';
 
-      // Add default option
+      // Add default option — display only, not selectable from the dropdown
       const defaultOptionDiv = document.createElement('div');
       defaultOptionDiv.className = 'custom-select-option custom-select-option-default';
       defaultOptionDiv.textContent = 'Select Student Name';
-      defaultOptionDiv.addEventListener('click', function () {
-        selectBox.selectedIndex = 0;
-        selectBox.dispatchEvent(new Event('change'));
-        toggleDropdown();
-      });
+      defaultOptionDiv.setAttribute('aria-disabled', 'true');
       dropdownOptions.appendChild(defaultOptionDiv);
+      dropdownOptions.appendChild(createOptionDivider());
 
       // Add student options
       for (let i = 1; i < selectBox.options.length; i++) {
@@ -2274,10 +3160,29 @@ class classDetailsStripe extends parentLogin {
           selectBox.selectedIndex = parseInt(this.getAttribute('data-value')) + 1;
           selectBox.dispatchEvent(new Event('change'));
           toggleDropdown();
+          var formHeading = document.getElementById('form-heading');
+          if (formHeading) {
+            formHeading.textContent = 'Edit Student Profile';
+          }
         });
 
         dropdownOptions.appendChild(optionDiv);
       }
+
+      // Trailing "Create New Student" row: resets the select back to the
+      // placeholder and switches the form into create mode instead of
+      // prefilling from a saved profile.
+      dropdownOptions.appendChild(createOptionDivider());
+      const createNewDiv = document.createElement('div');
+      createNewDiv.className = 'custom-select-option custom-select-option-create';
+      createNewDiv.textContent = '+ Create New Student';
+      createNewDiv.addEventListener('click', function () {
+        selectBox.selectedIndex = 0;
+        selectBox.dispatchEvent(new Event('change'));
+        toggleDropdown();
+        this._resetStudentFormForNewStudent();
+      }.bind(this));
+      dropdownOptions.appendChild(createNewDiv);
     };
 
     // Function to toggle dropdown
@@ -2324,6 +3229,233 @@ class classDetailsStripe extends parentLogin {
 
     // Initial display update
     updateDisplay();
+  }
+  // Renders the "Choose Student" card UI: fetches saved profiles from
+  // getCheckoutStudentProfiles, clones the design's .student-radio-option
+  // template once per profile, and reveals #choose-student-card only when
+  // there's data to show.
+  async renderCheckoutStudentProfileCards() {
+    var $this = this;
+    // Default copy for the "Selected Student" summary block, shown until
+    // the user actually picks a profile (radio card or legacy dropdown).
+    document.querySelectorAll('.selected-student-heading').forEach(function (el) {
+      el.textContent = 'Already have a student registered?';
+    });
+    this._setSelectedStudentText('Search and select from your existing students instead.');
+
+    var chooseStudentCard = document.getElementById('choose-student-card');
+    var scopeRoot = chooseStudentCard || document;
+    var templateOption = scopeRoot.querySelector('.student-radio-option') || document.querySelector('.student-radio-option');
+    if (!templateOption) {
+      return;
+    }
+    var template = templateOption.cloneNode(true);
+    var listParent = templateOption.parentElement;
+    // Remove design-time placeholder rows before rendering live data
+    listParent.querySelectorAll('.student-radio-option').forEach(function (el) {
+      el.remove();
+    });
+
+    try {
+      var profiles = (await this.loadCheckoutStudentProfiles())
+        .filter(function (item) { return item && item.studentName; });
+
+      if (profiles.length === 0) {
+        if (chooseStudentCard) chooseStudentCard.style.display = 'none';
+        document.querySelectorAll('.selected-student-card').forEach(function (el) {
+          el.style.display = 'none';
+        });
+        // Nothing to choose from — send the user straight into the create-new form.
+        $this._showCheckoutFormWrapper('Create New Student Profile');
+        return;
+      }
+
+      this._checkoutStudentProfiles = profiles;
+      this._markRestoredFamilyStudent();
+
+      var countEl = scopeRoot.querySelector('.saved-student-count') || document.querySelector('.saved-student-count');
+      if (countEl) {
+        countEl.textContent = /\(\d+\)/.test(countEl.textContent)
+          ? countEl.textContent.replace(/\(\d+\)/, '(' + profiles.length + ')')
+          : countEl.textContent + ' (' + profiles.length + ')';
+      }
+
+      profiles.forEach(function (profile, index) {
+        var row = template.cloneNode(true);
+        var radio = row.querySelector('input[type="radio"]');
+        var label = row.querySelector('.student-option');
+        var grade = profile.studentGrade || '';
+        if (label) {
+          var studentNameText = document.createTextNode((profile.studentName || '') + ' ');
+          label.textContent = '';
+          label.appendChild(studentNameText);
+          if (grade) {
+            var gradeSpan = document.createElement('span');
+            gradeSpan.className = 'label-grade';
+            gradeSpan.textContent = '(' + grade + ')';
+            label.appendChild(gradeSpan);
+          }
+        }
+        if (radio) {
+          var oldId = radio.id;
+          var newId = 'existing-student-option-' + index;
+          radio.id = newId;
+          radio.name = 'existing-student-option';
+          radio.value = index;
+          radio.checked = false;
+          if (oldId) {
+            var relatedLabel = row.querySelector('label[for="' + oldId + '"]');
+            if (relatedLabel) relatedLabel.setAttribute('for', newId);
+          }
+          radio.addEventListener('change', function () {
+            $this._selectExistingStudentProfile(profile);
+          });
+        }
+        row.addEventListener('click', function (event) {
+          if (event.target && event.target.tagName === 'INPUT') {
+            return;
+          }
+          if (radio && !radio.checked) {
+            radio.checked = true;
+            radio.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+        });
+        listParent.appendChild(row);
+      });
+
+      if (chooseStudentCard) chooseStudentCard.style.display = 'block';
+    } catch (error) {
+      console.error('Error fetching checkout student profiles:', error);
+      if (chooseStudentCard) chooseStudentCard.style.display = 'none';
+    }
+  }
+  // Prefills the student form from a saved profile and switches the form
+  // into "edit" mode.
+  _selectExistingStudentProfile(profile) {
+    var grade = profile.studentGrade || profile.grade || '';
+    var displayLabel = (profile.studentName || '') + (grade ? ' (' + grade + ')' : '');
+
+    // Checkout API rejects same-family student emails unless prevStudent=Yes.
+    this._editingExistingStudent = true;
+    this._showCheckoutFormWrapper('Edit Student Profile');
+    this._markStudentSelected(displayLabel);
+    this._syncOldDropdownSelection(profile);
+
+    try {
+      var studentFirstName = document.getElementById('Student-First-Name');
+      var studentLastName = document.getElementById('Student-Last-Name');
+      var studentEmail = document.getElementById('Student-Email');
+      var studentGrade = document.getElementById('Student-Grade');
+      var studentSchool = document.getElementById('Student-School');
+      var studentGender = document.getElementById('Student-Gender');
+      var prevStudent = document.getElementById('prevStudent');
+
+      var nameParts = (profile.studentName || '').trim().split(/\s+/);
+      var firstName = nameParts[0] || '';
+      var lastName = nameParts.slice(1).join(' ');
+
+      if (studentFirstName) studentFirstName.value = firstName;
+      if (studentLastName) studentLastName.value = lastName;
+      if (studentEmail) studentEmail.value = profile.studentEmail || '';
+      if (studentSchool) studentSchool.value = profile.school || '';
+      if (studentGender) studentGender.value = profile.gender || '';
+      if (prevStudent) prevStudent.value = 'Yes';
+
+      if (studentGrade && grade) {
+        var wantGrade = String(grade).trim().toLowerCase();
+        var matchedGrade = Array.prototype.find.call(studentGrade.options, function (opt) {
+          return opt.value.trim().toLowerCase() === wantGrade;
+        });
+        if (matchedGrade) studentGrade.value = matchedGrade.value;
+      }
+
+      localStorage.setItem('checkOutBasicData', JSON.stringify({
+        studentEmail: profile.studentEmail || '',
+        firstName: firstName,
+        lastName: lastName,
+        grade: grade,
+        school: profile.school || '',
+        gender: profile.gender || '',
+        prevStudent: 'Yes',
+      }));
+    } catch (error) {
+      console.error('Error prefilling student form from selected profile:', error);
+    }
+  }
+  // Updates the "Selected Student" summary text, used by both the new
+  // radio-card list and the legacy dropdown picker.
+  _setSelectedStudentText(text) {
+    document.querySelectorAll('.selected-student-text').forEach(function (el) {
+      el.textContent = text;
+    });
+  }
+  // Marks a student as picked: flips the summary heading to "Selected
+  // Student" and fills in the picked name/grade line.
+  _markStudentSelected(text) {
+    document.querySelectorAll('.selected-student-heading').forEach(function (el) {
+      el.textContent = 'Selected Student';
+    });
+    this._setSelectedStudentText(text);
+  }
+  // Keeps the legacy #existing-students dropdown (and its custom display)
+  // in sync when a profile is picked from the new radio-card list.
+  _syncOldDropdownSelection(profile) {
+    var selectBox = document.getElementById('existing-students');
+    if (!selectBox || !Array.isArray(selectBox._filterData)) {
+      return;
+    }
+    var wantName = (profile.studentName || '').trim().toLowerCase();
+    var matchIndex = selectBox._filterData.findIndex(function (item) {
+      return (item.studentName || '').trim().toLowerCase() === wantName;
+    });
+    if (matchIndex === -1) {
+      return;
+    }
+    selectBox.selectedIndex = matchIndex + 1; // +1 for the "Select Student Name" placeholder option
+    selectBox.dispatchEvent(new Event('change'));
+  }
+  // Reveals the student-details form wrapper and hides the choose-student
+  // card, updating the section heading to match the current mode.
+  _showCheckoutFormWrapper(headingText) {
+    var chooseStudentCard = document.getElementById('choose-student-card');
+    if (chooseStudentCard) chooseStudentCard.style.display = 'none';
+    document.querySelectorAll('.checkout-form-wapper').forEach(function (el) {
+      el.style.display = 'block';
+    });
+    var heading = document.getElementById('form-heading');
+    if (heading) heading.textContent = headingText;
+  }
+  // Clears the student form for a brand-new profile.
+  _resetForCreateNewStudent() {
+    this._editingExistingStudent = false;
+    var studentFirstName = document.getElementById('Student-First-Name');
+    var studentLastName = document.getElementById('Student-Last-Name');
+    var studentEmail = document.getElementById('Student-Email');
+    var studentGrade = document.getElementById('Student-Grade');
+    var studentSchool = document.getElementById('Student-School');
+    var studentGender = document.getElementById('Student-Gender');
+    var prevStudent = document.getElementById('prevStudent');
+    if (studentFirstName) studentFirstName.value = '';
+    if (studentLastName) studentLastName.value = '';
+    if (studentEmail) studentEmail.value = '';
+    if (studentGrade) studentGrade.value = '';
+    if (studentSchool) studentSchool.value = '';
+    if (studentGender) studentGender.value = '';
+    if (prevStudent) prevStudent.value = '';
+    localStorage.removeItem('checkOutBasicData');
+    this._showCheckoutFormWrapper('Create New Student Profile');
+  }
+  // Wires the "+ Create New Student" card to open an empty student form.
+  _bindCreateStudentContainerClick() {
+    var createStudentContainer = document.querySelector('.create-student-container');
+    if (!createStudentContainer || createStudentContainer._createStudentBound) {
+      return;
+    }
+    createStudentContainer._createStudentBound = true;
+    var $this = this;
+    createStudentContainer.addEventListener('click', function () {
+      $this._resetForCreateNewStudent();
+    });
   }
   checkStudentBundleProgram(data) {
     const matchedProgram = this.$allBundlePrograms.find(
@@ -2486,6 +3618,179 @@ class classDetailsStripe extends parentLogin {
     }
     localStorage.setItem("checkOutData", JSON.stringify(checkoutData));
   }
+
+  // Clear stale per-checkout localStorage when the user returns to this page
+  // from a successful Stripe payment. The Stripe success URL points to
+  // /payment-confirmation, while the cancel URL points back here with
+  // returnType=back, so referrer-based detection won't false-trigger on
+  // cancellation. Other localStorage keys (parent/UTM/referral/memberstack
+  // etc.) are intentionally left untouched.
+  _clearStaleCheckoutAfterPayment() {
+    try {
+      var referrer = document.referrer || "";
+      var query = new URLSearchParams(window.location.search);
+      var cameFromConfirmation = referrer.indexOf("/payment-confirmation") !== -1;
+      var isCancelReturn = query.get("returnType") === "back";
+      if (cameFromConfirmation && !isCancelReturn) {
+        localStorage.removeItem("checkOutData");
+        localStorage.removeItem("checkOutBasicData");
+      }
+    } catch (e) {
+      console.warn("Failed to clear stale checkout localStorage:", e);
+    }
+  }
+  // Wipe addon/brief slices from checkOutData so a Chrome back from Stripe
+  // returns the cart to the bare class price; student form fields and other
+  // restore data stay intact.
+  _clearAddonAndBriefSelectionsFromStorage() {
+    try {
+      var raw = localStorage.getItem("checkOutData");
+      if (!raw) return;
+      var data = JSON.parse(raw);
+      if (!data || typeof data !== "object") return;
+      delete data.upsellProgramIds;
+      delete data.suppPro;
+      delete data.selectedProgram;
+      delete data.selectedBriefs;
+      localStorage.setItem("checkOutData", JSON.stringify(data));
+    } catch (e) {
+      console.warn("Failed to clear addon/brief selections from checkOutData:", e);
+    }
+  }
+  // Full reset of addon + brief selections on back-from-Stripe. Handles the
+  // BFCache case where $selectedProgram/selectedBriefs stay in memory and the
+  // sidebar/addon checkboxes/brief radios stay visually selected. Mirrors a
+  // fresh page load: bare class price, no addons ticked, no briefs ticked.
+  _resetUpsellAndBriefSelections() {
+    try {
+      // In-memory state
+      this.selectedBriefs = [];
+      this.$selectedProgram = [];
+
+      // Uncheck every addon checkbox so the program cards look unselected
+      document.querySelectorAll('[programDetailId]').forEach(function (checkbox) {
+        checkbox.checked = false;
+      });
+
+      // Reset brief cards: drop selection ring + reset version radios/styling
+      document.querySelectorAll('.brief-card').forEach(function (card) {
+        card.classList.remove('brown-red-border');
+        var fullDiv = card.querySelector('[data-briefs-checkout="full-version"]');
+        var lightDiv = card.querySelector('[data-briefs-checkout="light-version"]');
+        var fullRadio = card.querySelector('input[value="full"]');
+        var lightRadio = card.querySelector('input[value="light"]');
+        if (fullDiv) fullDiv.className = 'brief-pricing-info-wrapper not-selected-white';
+        if (lightDiv) lightDiv.className = 'brief-pricing-info-wrapper not-selected-white';
+        if (fullRadio) fullRadio.checked = false;
+        if (lightRadio) lightRadio.checked = false;
+      });
+
+      // Clear hidden upsell ids input so getSelectedBundleProgram returns []
+      var suppProIdE = document.getElementById('suppProIds');
+      if (suppProIdE) {
+        suppProIdE.value = '[]';
+      }
+
+      // Empty sidebar brief + addon lists
+      if (typeof this.updateBriefsListInOrderDetails === 'function') {
+        this.updateBriefsListInOrderDetails();
+      }
+      if (typeof this.displaySelectedSuppProgram === 'function') {
+        this.displaySelectedSuppProgram([]);
+      }
+
+      // Repaint deposit + total in old order summary before hideShowNewStudentFee
+      // (that path reads .total_price and would keep stale BFCache amounts).
+      this._refreshDefaultDepositDisplay();
+
+      // Switch to the no-addons order summary
+      if (typeof this.hideShowNewStudentFee === 'function') {
+        this.hideShowNewStudentFee('grid');
+      }
+
+      // Strip stale selections from localStorage
+      this._clearAddonAndBriefSelectionsFromStorage();
+    } catch (e) {
+      console.warn('Failed to reset upsell/brief selections:', e);
+    }
+  }
+  // Reset Deposit (Due Now) and Total Deposit Due Now in bundle-order-details-old-div
+  // after Chrome back from Stripe; BFCache can leave inflated addon/card-fee values.
+  _refreshDefaultDepositDisplay() {
+    var totalAmountInput = document.getElementById('totalAmount');
+    var coreProductPrice = document.getElementById('core_product_price');
+    if (totalAmountInput && coreProductPrice) {
+      var coreVal = parseFloat(String(coreProductPrice.value).replace(/,/g, '')) || 0;
+      if (this.$isCheckoutFlow === 'Bundle-Purchase') {
+        totalAmountInput.value = 0;
+      } else {
+        totalAmountInput.value = coreVal;
+      }
+    }
+
+    if (typeof this.updateAmount === 'function') {
+      this.updateAmount(0);
+    }
+    if (typeof this.updateDepositePriceForBundle === 'function') {
+      this.updateDepositePriceForBundle();
+    }
+
+    var $this = this;
+    document.querySelectorAll('.bundle-order-details-old-div').forEach(function (oldSummary) {
+      var depositEl = oldSummary.querySelector('[data-stripe="totalDepositPrice"]');
+      var totalPriceEl = oldSummary.querySelector('.total_price');
+      var addonDepositEl = oldSummary.querySelector('[data-stripe="addon-deposit-price"]');
+      if (!depositEl || !totalPriceEl) {
+        return;
+      }
+
+      var rawAttr = depositEl.getAttribute('data-stripe-price') || '0';
+      var baseDeposit = parseFloat(String(rawAttr).replace(/,/g, '').replace(/\$/g, '')) || 0;
+      if ($this.$isCheckoutFlow === 'Bundle-Purchase') {
+        baseDeposit = 0;
+      }
+
+      var depositText = (depositEl.textContent || '').trim();
+      var depositNum = parseFloat(depositText.replace(/[^0-9.]/g, '')) || 0;
+      if (depositText.toLowerCase().indexOf('free') !== -1) {
+        depositNum = 0;
+      }
+
+      var prevCheckbox = oldSummary.querySelector('.prev_student_checkbox');
+      var totalDue = depositNum;
+      if (prevCheckbox && prevCheckbox.checked) {
+        totalDue += 100;
+      }
+
+      var totalFormatted =
+        totalDue === 0
+          ? 'Free'
+          : '$' + $this.numberWithCommas($this.trimToTwoDecimals(totalDue));
+      // Semester Tuition row shows rate-sheet tuition once loaded, not the deposit
+      if (!bdcRenderTuitionPrice(!!(prevCheckbox && prevCheckbox.checked))) {
+        totalPriceEl.innerHTML = totalFormatted;
+      }
+
+      if (addonDepositEl && $this.$isCheckoutFlow !== 'Bundle-Purchase') {
+        addonDepositEl.innerHTML =
+          baseDeposit === 0
+            ? 'Free'
+            : '$' + $this.numberWithCommas($this.trimToTwoDecimals(baseDeposit));
+      }
+    });
+
+    var grayElem = document.querySelector('.current-price-gray');
+    var depositRef = document.querySelector(
+      ".bundle-order-details-old-div [data-stripe='totalDepositPrice']"
+    );
+    if (grayElem && depositRef) {
+      grayElem.innerHTML = depositRef.innerHTML;
+    }
+
+    if (typeof Utils !== 'undefined' && Utils.calculateDiscountPrice) {
+      Utils.calculateDiscountPrice();
+    }
+  }
   updateSupplementaryProgramData(suppProData) {
     if (suppProData != null && suppProData.length > 0) {
       // this.$suppPro, Update unique supplementary program data based on upsellProgramId
@@ -2500,7 +3805,8 @@ class classDetailsStripe extends parentLogin {
 
   createBundlePrograms(academicData) {
     var academicData = academicData;
-    if (academicData.length == 0) {
+    if (!Array.isArray(academicData) || academicData.length === 0) {
+      this.hideUpsellModalAndData();
       return;
     }
     const cardContainer = document.querySelector(
@@ -2509,28 +3815,60 @@ class classDetailsStripe extends parentLogin {
     const modalCardContainer = document.querySelector(
       "[data-upSell='modal-card-container']"
     );
-    if (!cardContainer) {
+    const hasBanner = document.querySelector(
+      ".banner-price-flex-wapper, .banner-price-flex-wrapper"
+    );
+    // Do not render into page card container for new flow.
+    if (!modalCardContainer && !hasBanner) {
       return;
     }
-    if (!modalCardContainer) {
-      return;
+    if (modalCardContainer) {
+      modalCardContainer.innerHTML = ""; // Clear existing modal content
     }
-    modalCardContainer.innerHTML = ""; // Clear existing content
-    cardContainer.innerHTML = ""; // Clear existing content
+    if (cardContainer) {
+      cardContainer.innerHTML = ""; // Clear existing page content
+    }
     // remove remove session data based on summerSessionId 2
     academicData = academicData.filter((item) => {
-      return item.sessionId !== 2;
+      return (
+        item &&
+        Array.isArray(item.upsellPrograms) &&
+        item.upsellPrograms.length > 0 &&
+        item.sessionId !== 2
+      );
+    });
+    if (academicData.length === 0) {
+      this.hideUpsellModalAndData();
+      return;
+    }
+    // If these sections were hidden during a previous failed/empty response,
+    // make them visible again before rendering valid upsell data.
+    const showSelectors = [
+      "[data-upSell='card-container']",
+      "[data-upSell='modal-card-container']",
+      ".banner-price-flex-wapper",
+      ".banner-price-flex-wrapper",
+      ".payment-gateway-banner.summer.banner-discount",
+      ".payment-gateway-banner",
+    ];
+    showSelectors.forEach((selector) => {
+      document.querySelectorAll(selector).forEach((el) => {
+        el.style.display = "";
+      });
     });
 
     academicData.forEach((item) => {
       var currentSessionId = item.sessionId;
-      // remove current Session Data based on summerSessionId item.
-      var bundleData = item.upsellPrograms.filter(
-        (bundle) => bundle.sessionId !== currentSessionId
-      );
+      var bannerData = Array.isArray(item.upsellPrograms) ? item.upsellPrograms : [];
       var coreData = item.upsellPrograms.find(
-        (bundle) => bundle.sessionId == currentSessionId
+        (bundle) => Number(bundle.sessionId) === Number(currentSessionId)
       );
+      if (!coreData && item.upsellPrograms.length > 0) {
+        coreData = item.upsellPrograms[0];
+      }
+      if (!coreData) {
+        return;
+      }
       
       // Select  [data-stripe='totalDepositPrice'] and get data-stripe-price attribute value
       //var totalDepositPriceEl = document.querySelector("[data-stripe='totalDepositPrice']");
@@ -2573,29 +3911,163 @@ class classDetailsStripe extends parentLogin {
         }
       }
 
-      var coreCard = this.createBundleCard(coreData, 'core', "", coreData);
-
-      cardContainer.appendChild(coreCard);
-      cardContainer.appendChild(bundlePopUpText);
-      cardContainer.appendChild(addonHeading);
-
-      modalCardContainer.appendChild(coreCard.cloneNode(true));
-      modalCardContainer.appendChild(bundlePopUpText.cloneNode(true));
-      modalCardContainer.appendChild(addonHeading.cloneNode(true));
-
-      bundleData.forEach((singleBundleData) => {
-        var card = this.createBundleCard(singleBundleData, "upsell", "page", coreData);
-        cardContainer.appendChild(card);
-        var modelCard = this.createBundleCard(singleBundleData, "upsell", "modal", coreData);
-        modalCardContainer.appendChild(modelCard);
-      });
+      if (modalCardContainer) {
+        modalCardContainer.appendChild(bundlePopUpText.cloneNode(true));
+        modalCardContainer.appendChild(addonHeading.cloneNode(true));
+        const modalBannerRow = creEl("div", "banner-price-flex-wapper");
+        modalCardContainer.appendChild(modalBannerRow);
+      }
+      this.renderBannerPriceLayout(bannerData);
       this.displayTotalDiscount(item.upsellPrograms);
     });
     this.disableEnableBuyNowButton();
   }
 
+  // Fills static Webflow `.banner-price-flex-wapper` with API-driven layout:
+  // [total] | [program 1] + [program 2] + …
+  renderBannerPriceLayout(bundleData) {
+    const wrappers = document.querySelectorAll(
+      ".banner-price-flex-wapper, .banner-price-flex-wrapper"
+    );
+    if (wrappers.length === 0) {
+      return;
+    }
+    // Preserve API order
+    const programs = (Array.isArray(bundleData) ? [...bundleData] : []).filter(
+      (p) => p
+    );
+    wrappers.forEach((wrap) => {
+      wrap.innerHTML = "";
+    });
+    if (programs.length === 0) {
+      return;
+    }
+
+    const discTotal = programs.reduce((acc, p) => acc + (Number(p.disc_amount) || 0), 0);
+    const amountTotal = programs.reduce((acc, p) => acc + (Number(p.amount) || 0), 0);
+
+    wrappers.forEach((wrap) => {
+      const totalCard = creEl("div", "banner-price-total-info-card");
+      const totalGray = creEl("div", "bundle-sem-popup-price-gray-del");
+      totalGray.setAttribute("data-addon", "price");
+      totalGray.textContent = "$" + this.numberWithCommas(discTotal);
+      const totalRed = creEl("div", "bundle-sem-pop-up-total-price-text");
+      totalRed.setAttribute("data-addon", "discount-price");
+      totalRed.textContent = "$" + this.numberWithCommas(amountTotal);
+      totalCard.appendChild(totalGray);
+      totalCard.appendChild(totalRed);
+      wrap.appendChild(totalCard);
+
+      const divider = creEl("div", "vertical-divider");
+      wrap.appendChild(divider);
+
+      programs.forEach((p, i) => {
+        const programCard = creEl("div", "banner-price-info-card");
+        const input = creEl("input", "bundle-sem-checkbox bundleProgram");
+        input.type = "checkbox";
+        input.name = "bundle-sem";
+        input.setAttribute("programDetailId", p.upsellProgramId);
+        input.value = p.amount != null ? String(p.amount) : "0";
+        input.style.display = "none";
+        programCard.appendChild(input);
+
+        const gray = creEl("div", "bundle-sem-popup-price-gray-del");
+        gray.setAttribute("data-addon", "price");
+        gray.textContent = p.disc_amount != null
+          ? "$" + this.numberWithCommas(p.disc_amount)
+          : "";
+        const red = creEl("div", "bundle-sem-pop-up-price-text-red");
+        red.setAttribute("data-addon", "discount-price");
+        red.textContent = p.amount != null
+          ? "$" + this.numberWithCommas(p.amount)
+          : "";
+        const desc = creEl("div", "bundle-sem-dec-small");
+        desc.textContent = (p.desc || "").trim();
+        if (i === 0) {
+          const grayWrap = creEl("div", "banner-price");
+          grayWrap.appendChild(gray);
+          programCard.appendChild(grayWrap);
+
+          const dividerWrap = creEl("div", "banner-divider-wapper");
+          const innerDivider = creEl("div", "vertical-divider");
+          const priceWrap = creEl("div", "banner-price");
+          priceWrap.appendChild(red);
+          priceWrap.appendChild(desc);
+          dividerWrap.appendChild(innerDivider);
+          dividerWrap.appendChild(priceWrap);
+          programCard.appendChild(dividerWrap);
+        } else {
+          programCard.appendChild(gray);
+          programCard.appendChild(red);
+          programCard.appendChild(desc);
+        }
+
+        this._bindUpsellSelection(input, p, programCard);
+        wrap.appendChild(programCard);
+
+        if (i < programs.length - 1) {
+          const plusBlock = creEl("div", "plus-icon-wrapper");
+          const plusP = creEl("p", "plus-icon");
+          plusP.textContent = "+";
+          plusBlock.appendChild(plusP);
+          wrap.appendChild(plusBlock);
+        }
+      });
+    });
+  }
+
+  // Shared selection behavior for list rows and banner price cards
+  _bindUpsellSelection(input, programData, borderEl) {
+    var $this = this;
+    input.addEventListener("change", (event) => {
+      event.preventDefault();
+      if (event.target.checked) {
+        if (!this.$selectedProgram.includes(programData)) {
+          this.$selectedProgram.push(programData);
+        }
+        borderEl.classList.add("border-brown-red");
+      } else {
+        this.$selectedProgram = this.$selectedProgram.filter(
+          (program) => program.upsellProgramId !== programData.upsellProgramId
+        );
+        borderEl.classList.remove("border-brown-red");
+      }
+
+      const allCheckboxes = document.querySelectorAll("[programDetailId]");
+      allCheckboxes.forEach((checkbox) => {
+        if (checkbox.getAttribute("programDetailId") == programData.upsellProgramId) {
+          checkbox.checked = event.target.checked;
+          const cardContainerEl = checkbox.closest(
+            ".bundle-sem-content-flex-container, .banner-price-info-card"
+          );
+          cardContainerEl?.classList.toggle("border-brown-red", event.target.checked);
+        }
+      });
+
+      $this.updateCoreData("upsell");
+      $this.disableEnableBuyNowButton(false);
+      $this.updateAmount(event.target.value);
+      let paymentTab = document.querySelectorAll(".payment-cards-tab-link");
+      if (paymentTab.length > 0) {
+        paymentTab[0].click();
+      }
+      $this.hideShowNewStudentFee("none");
+      $this.updateCheckOutData({
+        upsellProgramIds: $this.$selectedProgram.map(item => item.upsellProgramId),
+        suppPro: $this.$suppPro,
+        selectedProgram: $this.$selectedProgram
+      });
+      $this.$oldSelectedProgram = $this.$selectedProgram;
+      $this.resetPaymentOption();
+    });
+    if (input.checked) {
+      borderEl.classList.add("border-brown-red");
+    }
+  }
+
   displayTotalDiscount(bundleData) {
-    const totalDiscount = bundleData.reduce((acc, bundle) => {
+    const programs = Array.isArray(bundleData) ? bundleData : [];
+    const totalDiscount = programs.reduce((acc, bundle) => {
       const amount = Number(bundle.portal_amount) || 0;
       const discAmount = Number(bundle.portal_disc_amount) || 0;
       return acc + (discAmount - amount);
@@ -2604,6 +4076,23 @@ class classDetailsStripe extends parentLogin {
     discountEl.forEach(el => {
       el.innerHTML = "$" + this.numberWithCommas(totalDiscount);
     })
+
+    // Popup title: second upsell program label (e.g. "Summer 2027")
+    const secondLabel = programs[1] && programs[1].label ? programs[1].label : "";
+    if (secondLabel) {
+      document.querySelectorAll('[data-upsell-popup="bundle-tittle"]').forEach((el) => {
+        el.textContent = secondLabel;
+      });
+    }
+
+    // Card title: "{label} + {label2}!" (e.g. "Winter/Spring + Summer 2027!")
+    const firstLabel = programs[0] && programs[0].label ? programs[0].label : "";
+    if (firstLabel && secondLabel) {
+      const bothTitle = firstLabel + " + " + secondLabel + "!";
+      document.querySelectorAll('[data-upsell-card="both-upsell-tittle"]').forEach((el) => {
+        el.textContent = bothTitle;
+      });
+    }
   }
 
   createBundleCard(singleBundleData, type = "upsell", position = "", coreData) {
@@ -2620,7 +4109,6 @@ class classDetailsStripe extends parentLogin {
     const textWithCheckbox = creEl("div", "bundle-sem-text-with-checkbox");
 
     // Checkbox
-    const wEmbed = creEl("div", "w-embed");
     const input = creEl("input", "bundle-sem-checkbox bundleProgram");
     input.type = "checkbox";
     input.name = "bundle-sem";
@@ -2631,7 +4119,6 @@ class classDetailsStripe extends parentLogin {
       input.setAttribute("disabled", true);
 
     }
-    wEmbed.appendChild(input);
 
     // Title and info
     const titleInfoDiv = creEl("div");
@@ -2646,7 +4133,7 @@ class classDetailsStripe extends parentLogin {
     titleInfoDiv.appendChild(titleP);
     titleInfoDiv.appendChild(infoP);
 
-    textWithCheckbox.appendChild(wEmbed);
+    textWithCheckbox.appendChild(input);
     textWithCheckbox.appendChild(titleInfoDiv);
 
     // Price
@@ -2755,36 +4242,105 @@ class classDetailsStripe extends parentLogin {
       }
     }
   }
-  disableEnableBuyNowButton(isUpdateText = true) {
-    // is selected program is empty then disable the buy now button
-    const buyNowButton = document.querySelectorAll(".add-to-cart, .bundle-add-to-cart");
-    if (isUpdateText) {
-      if (this.$selectedProgram.length === 0) {
-        buyNowButton.forEach((button) => {
-          button.innerHTML = "Add to Cart";
-          if (this.$oldSelectedProgram.length == 0 && isUpdateText) {
-            button.classList.add("disabled");
-          }
-        });
-      } else {
-        buyNowButton.forEach((button) => {
-          button.innerHTML = "Update Cart";
-          button.classList.remove("disabled");
-        });
+  _getBannerAutoUpsellPrograms() {
+    const coreLabel = String((this.$coreData && this.$coreData.label) || "").trim().toLowerCase();
+    return (Array.isArray(this.$suppPro) ? this.$suppPro : []).filter((program) => {
+      if (!program || program.upsellProgramId == null) {
+        return false;
       }
-    } else {
-      if (this.$selectedProgram.length === 0) {
-        buyNowButton.forEach((button) => {
-          if (this.$oldSelectedProgram.length == 0 && !isUpdateText) {
-            button.classList.add("disabled");
-          }
-        });
-      } else {
-        buyNowButton.forEach((button) => {
-          button.classList.remove("disabled");
-        });
+      if (coreLabel) {
+        var label = String(program.label || "").trim().toLowerCase();
+        if (label === coreLabel) {
+          return false;
+        }
       }
+      return true;
+    });
+  }
+
+  // Returns true when every non-core banner upsell program is currently selected
+  // (i.e. the wine-red banner button shows "Remove" and the bundle is "added").
+  _isBundleFullyAdded() {
+    const coreId = this.$coreData && this.$coreData.upsellProgramId;
+    const selectedById = new Set(
+      (Array.isArray(this.$selectedProgram) ? this.$selectedProgram : [])
+        .map((program) => program && program.upsellProgramId)
+        .filter((id) => id != null)
+    );
+    const bannerProgramIds = this._getBannerAutoUpsellPrograms()
+      .map((p) => p && p.upsellProgramId)
+      .filter((id) => id != null && id !== coreId);
+    return (
+      bannerProgramIds.length > 0 &&
+      bannerProgramIds.every((id) => selectedById.has(id))
+    );
+  }
+
+  _syncWineRedBannerButtonLabels() {
+    const allSelected = this._isBundleFullyAdded();
+
+    document.querySelectorAll(".Button-wine-red, .button-wine-red").forEach((button) => {
+      button.innerHTML = allSelected ? "Remove" : "Add to Cart";
+      button.classList.toggle("gray", allSelected);
+      button.classList.remove("disabled");
+    });
+
+    this._syncBundlePurchaseCheckoutButton(allSelected);
+  }
+
+  // Swap the bottom CTA between "Pre-Register" (#pre_registration_btn) and
+  // "Pay Now" (#submit-class) depending on whether the bundle is added.
+  // Both buttons trigger the same checkout handler; this is purely a
+  // display:none / display:block toggle so users see the correct intent.
+  _syncBundlePurchaseCheckoutButton(bundleAdded) {
+    if (this.$isCheckoutFlow !== "Bundle-Purchase") {
+      return;
     }
+    const preRegistrationBtn = document.getElementById("pre_registration_btn");
+    const submitClassPayment = document.getElementById("submit-class");
+    if (!preRegistrationBtn || !submitClassPayment) {
+      return;
+    }
+    // Only manage visibility once a class time has been selected; otherwise
+    // both buttons should remain in the hidden state controlled by updateClassTimes.
+    const classTimeSelected = document.querySelector(
+      ".class-time.class-time-with-brown-white-style"
+    );
+    if (!classTimeSelected) {
+      return;
+    }
+    // Avoid clobbering transient states (e.g. "Processing..." during checkout).
+    if (preRegistrationBtn.disabled || submitClassPayment.disabled) {
+      return;
+    }
+    if (bundleAdded) {
+      preRegistrationBtn.classList.add("hide");
+      preRegistrationBtn.style.display = "none";
+      submitClassPayment.style.display = "block";
+    } else {
+      preRegistrationBtn.classList.remove("hide");
+      preRegistrationBtn.style.display = "";
+      submitClassPayment.style.display = "none";
+    }
+  }
+
+  disableEnableBuyNowButton(isUpdateText = true) {
+    const buyNowButton = document.querySelectorAll(
+      ".add-to-cart, .bundle-add-to-cart, .Button-wine-red, .button-wine-red"
+    );
+    buyNowButton.forEach((button) => {
+      const isWine =
+        button.classList.contains("Button-wine-red") ||
+        button.classList.contains("button-wine-red");
+      if (isWine) {
+        return;
+      }
+      if (isUpdateText !== false) {
+        button.innerHTML = "Add to Cart";
+      }
+      button.classList.remove("disabled");
+    });
+    this._syncWineRedBannerButtonLabels();
   }
   // display Original Price 
   updateOriginPrice() {
@@ -2856,56 +4412,9 @@ class classDetailsStripe extends parentLogin {
       });
    // }
   }
-  updateCountdown(preRegistrationEndDate) {
-    // Registration start date
-    // Convert UTC date string (e.g., "2025-10-08 03:45:00") to local date-time string in ISO format
-    // Replace space with 'T' and append 'Z' to indicate UTC
-    if (typeof preRegistrationEndDate === "string" && preRegistrationEndDate.indexOf(" ") > -1 && preRegistrationEndDate.indexOf("T") === -1) {
-      preRegistrationEndDate = preRegistrationEndDate.replace(" ", "T") + "Z";
-    }
-
-    var registrationStartDate = preRegistrationEndDate;
-    // change year for the 2026 session dynamicly 
-    //registrationStartDate = registrationStartDate.replace(new Date().getFullYear(), new Date().getFullYear() + 1);
-
-    const now = new Date().getTime();
-    const registrationDate = new Date(registrationStartDate).getTime();
-    const timeLeft = registrationDate - now;
-
-    // If countdown is over, set all to 0
-    if (timeLeft < 0) {
-      document.querySelector('[data-countdown="days"]').textContent = '0';
-      document.querySelector('[data-countdown="hours"]').textContent = '0';
-      document.querySelector('[data-countdown="minutes"]').textContent = '0';
-      document.querySelector('[data-countdown="seconds"]').textContent = '0';
-      return;
-    }
-
-    // Calculate time units
-    const days = Math.floor(timeLeft / (1000 * 60 * 60 * 24));
-    const hours = Math.floor((timeLeft % (1000 * 60 * 60 * 24)) / (1000 * 60 * 60));
-    const minutes = Math.floor((timeLeft % (1000 * 60 * 60)) / (1000 * 60));
-    const seconds = Math.floor((timeLeft % (1000 * 60)) / 1000);
-
-    // Update DOM elements
-    document.querySelector('[data-countdown="days"]').textContent = days;
-    document.querySelector('[data-countdown="hours"]').textContent = hours;
-    document.querySelector('[data-countdown="minutes"]').textContent = minutes;
-    document.querySelector('[data-countdown="seconds"]').textContent = seconds;
-
-    // Format and update the registration begin date
-    const registrationDateTime = new Date(registrationStartDate);
-    const options = {
-      weekday: 'long',
-      year: 'numeric',
-      month: 'long',
-      day: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-      timeZoneName: 'short'
-    };
-    const formattedDate = registrationDateTime.toLocaleDateString('en-US', options);
-    document.querySelector('[data-registration-begin="date"]').textContent = formattedDate;
+  updateCountdown(countdownTargetDate, registrationBeginDate, preRegistrationBeginDate) {
+    // Delegates to the shared countdown helper.
+    bdcWritePreRegCountdown(countdownTargetDate, registrationBeginDate, preRegistrationBeginDate);
   }
   initBriefs() {
     this.selectedBriefs = [];
@@ -3290,4 +4799,425 @@ class classDetailsStripe extends parentLogin {
   static isMobile() {
     return window.innerWidth <= 766;
   }
+}
+
+// Shared helpers + bootstrap for the pre-registration UI (guard/loader + state).
+
+const BDC_YEAR_LONG_BUNDLE_API_BASE = window.BDC_API.class;
+
+// Anti-flicker: hide all three checkout states until the API resolves which one
+// to show. Injected before paint; the shared #half-circle-spinner is the loader.
+(function bdcInstallCheckoutGuard() {
+  if (typeof document === "undefined") return;
+  if (document.getElementById("bdc-checkout-guard")) return;
+  var style = document.createElement("style");
+  style.id = "bdc-checkout-guard";
+  style.textContent =
+    "[data-checkout='registration'],[data-checkout='pre-registration'],[data-checkout='pre-registration-soon']{display:none !important;}";
+  (document.head || document.documentElement).appendChild(style);
+})();
+
+// Show the shared page spinner while the checkout state is being resolved.
+function bdcShowCheckoutLoader() {
+  if (!document.getElementById("bdc-checkout-guard")) return; // already resolved
+  var spinner = document.getElementById("half-circle-spinner");
+  if (spinner) spinner.style.display = "block";
+}
+
+// Reveal the resolved state: drop the guard and hide the spinner so the inline
+// display values set by the flows take effect.
+function bdcResolveCheckoutGuard() {
+  var guard = document.getElementById("bdc-checkout-guard");
+  if (guard && guard.parentNode) guard.parentNode.removeChild(guard);
+  var spinner = document.getElementById("half-circle-spinner");
+  if (spinner) spinner.style.display = "none";
+}
+
+// Show the spinner as soon as the DOM is available.
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", bdcShowCheckoutLoader);
+} else {
+  bdcShowCheckoutLoader();
+}
+
+// Safety net: if nothing resolved the guard, fall back to the create-account
+// (registration) state so visitors are never stuck on the loader.
+setTimeout(function () {
+  if (document.getElementById("bdc-checkout-guard")) {
+    bdcSetDisplayAll(document.querySelectorAll("[data-checkout='registration']"), "grid");
+    bdcResolveCheckoutGuard();
+  }
+}, 8000);
+
+// Toggle display on every node in a NodeList.
+function bdcSetDisplayAll(nodeList, value) {
+  if (!nodeList) return;
+  nodeList.forEach((el) => {
+    el.style.display = value;
+  });
+}
+
+// Render the pre-registration countdown + "Regular registration will begin on"
+// date into all matching nodes. Used by both classDetailsStripe.updateCountdown
+// and the standalone bootstrap.
+function bdcWritePreRegCountdown(countdownTargetDate, registrationBeginDate, preRegistrationBeginDate) {
+  // Convert UTC date string (e.g., "2025-10-08 03:45:00") to ISO + Z
+  const toUtcIso = (dateStr) => {
+    if (typeof dateStr === "string" && dateStr.indexOf(" ") > -1 && dateStr.indexOf("T") === -1) {
+      return dateStr.replace(" ", "T") + "Z";
+    }
+    return dateStr;
+  };
+
+  countdownTargetDate = toUtcIso(countdownTargetDate);
+  // "Regular registration will begin on" — defaults to countdown target when not provided
+  registrationBeginDate = toUtcIso(registrationBeginDate || countdownTargetDate);
+
+  const now = new Date().getTime();
+  const registrationDate = new Date(countdownTargetDate).getTime();
+  const timeLeft = registrationDate - now;
+
+  const setCountdownText = (attr, value) => {
+    document.querySelectorAll(`[data-countdown="${attr}"]`).forEach((el) => {
+      el.textContent = value;
+    });
+  };
+
+  const options = {
+    weekday: 'long',
+    year: 'numeric',
+    month: 'long',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    timeZoneName: 'short'
+  };
+
+  // Format and update the "Regular registration will begin on" date
+  const registrationDateTime = new Date(registrationBeginDate);
+  const formattedDate = registrationDateTime.toLocaleDateString('en-US', options);
+  document.querySelectorAll('[data-registration-begin="date"]').forEach((el) => {
+    el.textContent = formattedDate;
+  });
+
+  // Pre-registration-soon only: "Pre registration will begin on" date
+  // (preRegistrationStartDate). Only written when explicitly provided.
+  if (preRegistrationBeginDate) {
+    const preRegBeginDateTime = new Date(toUtcIso(preRegistrationBeginDate));
+    const preRegFormattedDate = preRegBeginDateTime.toLocaleDateString('en-US', options);
+    document.querySelectorAll('[data-pre-registration-begin="date"]').forEach((el) => {
+      el.textContent = preRegFormattedDate;
+    });
+  }
+
+  // If countdown is over, set all to 0
+  if (timeLeft < 0) {
+    setCountdownText("days", "0");
+    setCountdownText("hours", "0");
+    setCountdownText("minutes", "0");
+    setCountdownText("seconds", "0");
+    return;
+  }
+
+  // Calculate time units
+  const days = Math.floor(timeLeft / (1000 * 60 * 60 * 24));
+  const hours = Math.floor((timeLeft % (1000 * 60 * 60 * 24)) / (1000 * 60 * 60));
+  const minutes = Math.floor((timeLeft % (1000 * 60 * 60)) / (1000 * 60));
+  const seconds = Math.floor((timeLeft % (1000 * 60)) / 1000);
+
+  // Update DOM elements (all matching nodes — hero + coming-soon sections)
+  setCountdownText("days", days);
+  setCountdownText("hours", hours);
+  setCountdownText("minutes", minutes);
+  setCountdownText("seconds", seconds);
+}
+
+// Same fixed new student fee the checkbox handler has always added to Semester Tuition
+var BDC_NEW_STUDENT_FEE = 100;
+var bdcInvoiceRates = null;
+var bdcInvoiceRatesPromise = null;
+
+// One public getInvoiceRates call per page; resolves null on failure so Webflow's static copy stays.
+function bdcFetchInvoiceRates() {
+  if (!bdcInvoiceRatesPromise) {
+    bdcInvoiceRatesPromise = bdcFetch(window.BDC_API.class + "getInvoiceRates")
+      .then((response) => {
+        if (!response.ok) {
+          throw new Error("getInvoiceRates returned " + response.status);
+        }
+        return response.json();
+      })
+      .then((rates) => {
+        bdcInvoiceRates = rates;
+        return rates;
+      })
+      .catch((error) => {
+        console.error("[invoice-rates] fetch failed:", error);
+        return null;
+      });
+  }
+  return bdcInvoiceRatesPromise;
+}
+
+// "$2,500" for whole dollars, "$1,750.50" otherwise; null when not a number.
+function bdcFormatRateMoney(value) {
+  const amount = parseFloat(value);
+  if (isNaN(amount)) return null;
+  const digits = Number.isInteger(amount) ? 0 : 2;
+  return "$" + amount.toLocaleString("en-US", {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  });
+}
+
+// API sends the stored UTC time with no zone; pin it to UTC before parsing.
+function bdcParseRateDate(value) {
+  if (!value) return null;
+  let iso = String(value).replace(" ", "T");
+  if (!/(Z|[+-]\d{2}:?\d{2})$/.test(iso)) {
+    iso += "Z";
+  }
+  const date = new Date(iso);
+  return isNaN(date.getTime()) ? null : date;
+}
+
+/**
+ * Single early-bird rule for every price on the page.
+ * Active only when there is a positive discount, a valid deadline, and now < deadline.
+ * Both sides are UTC instants, so the visitor's own timezone can't shift the cutoff;
+ * exactly at the deadline counts as expired. Returns null when there is no base price.
+ */
+function bdcGetEarlyBirdState(rates) {
+  if (!rates) return null;
+  const base = parseFloat(rates.basePrice);
+  if (isNaN(base)) return null;
+  const discount = parseFloat(rates.earlyBirdsDiscount);
+  const deadline = bdcParseRateDate(rates.earlyBirdDeadlineDate);
+  const active =
+    !isNaN(discount) && discount > 0 && !!deadline && Date.now() < deadline.getTime();
+  return { base, discount: active ? discount : 0, deadline, active };
+}
+
+/**
+ * Write the base price into el and, while early bird is active, strike it and show
+ * base - discount in a sibling .bdc-early-bird-price. el itself never holds the
+ * discounted amount, so code that reads its text still gets the base price.
+ */
+function bdcPaintEarlyBirdPrice(el, baseAmount, state) {
+  el.textContent = bdcFormatRateMoney(baseAmount);
+  const next = el.nextElementSibling;
+  let discountedEl = next && next.classList.contains("bdc-early-bird-price") ? next : null;
+  // .total_price sits alone in a w-embed cell; right-align the pair there so it lines up with the other prices
+  const holder = el.classList.contains("total_price") ? el.parentElement : null;
+
+  if (state.active) {
+    el.style.textDecoration = "line-through";
+    el.style.opacity = "0.6";
+    if (holder) {
+      holder.style.display = "flex";
+      holder.style.justifyContent = "flex-end";
+      holder.style.alignItems = "baseline";
+    }
+    if (!discountedEl) {
+      discountedEl = document.createElement("span");
+      discountedEl.className = "main-text order-details-price-no-strike bdc-early-bird-price";
+      discountedEl.style.marginLeft = "6px";
+      el.insertAdjacentElement("afterend", discountedEl);
+    }
+    discountedEl.textContent = bdcFormatRateMoney(Math.max(baseAmount - state.discount, 0));
+  } else {
+    // Expired or no early bird: plain base price, Webflow's own styling back in charge
+    el.style.textDecoration = "";
+    el.style.opacity = "";
+    if (holder) {
+      holder.style.display = "";
+      holder.style.justifyContent = "";
+      holder.style.alignItems = "";
+    }
+    if (discountedEl) {
+      discountedEl.remove();
+    }
+  }
+}
+
+// One timer per page: repaint the moment the deadline passes so an open tab drops early bird.
+var bdcEarlyBirdExpiryTimer = null;
+function bdcScheduleEarlyBirdExpiry(state) {
+  if (bdcEarlyBirdExpiryTimer || !state || !state.active) return;
+  const msLeft = state.deadline.getTime() - Date.now();
+  // setTimeout tops out near 24.8 days; farther deadlines are handled on a later page load
+  if (msLeft > 2147483647) return;
+  bdcEarlyBirdExpiryTimer = setTimeout(() => {
+    bdcRenderInvoiceRates(bdcInvoiceRates);
+  }, msLeft + 50);
+}
+
+// Paint [data-invoice-rate="<key>"] nodes, early-bird blocks, and Semester Tuition from the rate sheet.
+function bdcRenderInvoiceRates(rates) {
+  const state = bdcGetEarlyBirdState(rates);
+  if (!state) return;
+  const siblingPct = parseFloat(rates.siblingDiscPercentage);
+  const values = {
+    sessionName: rates.sessionName || null,
+    yearId: rates.yearId != null ? String(rates.yearId) : null,
+    basePrice: bdcFormatRateMoney(state.base),
+    depositAmount: bdcFormatRateMoney(rates.depositAmount),
+    siblingDiscPercentage: isNaN(siblingPct) ? null : siblingPct + "%",
+  };
+  // Early-bird-only values; hidden entirely once early bird is off
+  const earlyBirdValues = {
+    earlyBirdsDiscount: bdcFormatRateMoney(state.discount),
+    earlyBirdPrice: bdcFormatRateMoney(Math.max(state.base - state.discount, 0)),
+    // BDC runs on Eastern time, so show the deadline's ET calendar date
+    earlyBirdDeadlineDate: state.deadline
+      ? state.deadline.toLocaleDateString("en-US", {
+          month: "long",
+          day: "numeric",
+          year: "numeric",
+          timeZone: "America/New_York",
+        })
+      : null,
+  };
+
+  document.querySelectorAll("[data-invoice-rate]").forEach((el) => {
+    const key = el.getAttribute("data-invoice-rate");
+    // Struck base + discounted pair, same rule as Semester Tuition
+    if (key === "tuition") {
+      bdcPaintEarlyBirdPrice(el, state.base, state);
+      return;
+    }
+    if (key in earlyBirdValues) {
+      if (state.active && earlyBirdValues[key] != null) {
+        el.textContent = earlyBirdValues[key];
+        el.style.display = "";
+      } else {
+        el.style.display = "none";
+      }
+      return;
+    }
+    // Unknown keys or missing values leave Webflow's text alone
+    const value = values[key];
+    if (value != null) {
+      el.textContent = value;
+    }
+  });
+
+  // Early-bird copy only shows while early bird is active
+  bdcSetDisplayAll(
+    document.querySelectorAll('[data-invoice-rate-show="early-bird"]'),
+    state.active ? "" : "none"
+  );
+
+  // Semester Tuition row (.total_price) follows the same rule
+  bdcRenderTuitionPrice();
+  bdcScheduleEarlyBirdExpiry(state);
+}
+
+/**
+ * Paint every .total_price (Semester Tuition) with the early-bird rule.
+ * The fixed $100 new student fee is added when its checkbox is on, exactly as before.
+ * Returns false when rates are not loaded so callers keep their old fallback.
+ */
+function bdcRenderTuitionPrice(addNewStudentFee) {
+  const state = bdcGetEarlyBirdState(bdcInvoiceRates);
+  if (!state) return false;
+
+  // No explicit flag means "use whatever the fee checkbox says right now"
+  if (addNewStudentFee === undefined) {
+    addNewStudentFee = Array.from(document.querySelectorAll(".prev_student_checkbox"))
+      .some((checkbox) => checkbox.checked);
+  }
+  const fee = addNewStudentFee ? BDC_NEW_STUDENT_FEE : 0;
+
+  document.querySelectorAll(".total_price").forEach((el) => {
+    bdcPaintEarlyBirdPrice(el, state.base + fee, state);
+  });
+  return true;
+}
+
+// Returns the logged-in Memberstack member id, or null when logged out.
+function bdcGetLoggedInMemberId() {
+  try {
+    if (window.globalMemberId) return window.globalMemberId;
+    const raw = localStorage.getItem("memberstack");
+    if (!raw) return null;
+    const data = JSON.parse(raw);
+    return (data && data.information && data.information.id) || null;
+  } catch (e) {
+    return null;
+  }
+}
+
+// Resolve the checkout state when no classDetailsStripe instance exists (logged-out); bails out when one does.
+async function bdcInitCheckoutState() {
+  const registrationEls = document.querySelectorAll("[data-checkout='registration']");
+  const preRegistrationEls = document.querySelectorAll("[data-checkout='pre-registration']");
+  const soonEls = document.querySelectorAll("[data-checkout='pre-registration-soon']");
+
+  // No checkout blocks on this page — nothing to manage.
+  if (!registrationEls.length && !preRegistrationEls.length && !soonEls.length) return;
+
+  // Logged-in visitors are already handled by the classDetailsStripe instance.
+  if (bdcGetLoggedInMemberId()) return;
+
+  let data = {};
+  try {
+    const response = await bdcFetch(
+      BDC_YEAR_LONG_BUNDLE_API_BASE + "getYearLongBundleDetails"
+    );
+    if (!response.ok) {
+      throw new Error("Network response was not ok");
+    }
+    data = await response.json();
+  } catch (error) {
+    console.error("[pre-registration] fetch failed:", error);
+    // Fall through — default to the create-account/registration state below.
+  }
+
+  if ((data.message || "") === "Pre-registration is coming soon") {
+    // Coming soon: show only the pre-registration-soon banner.
+    bdcSetDisplayAll(soonEls, "block");
+    bdcSetDisplayAll(preRegistrationEls, "none");
+    bdcSetDisplayAll(registrationEls, "none");
+
+    if (data.upcomingSessionName) {
+      document.querySelectorAll('[data-name="session-tittle"]').forEach((el) => {
+        el.textContent = data.upcomingSessionName;
+      });
+    }
+
+    const countdownTarget = data.preRegistrationStartDate || data.preRegistrationEndDate;
+    const registrationBegin = data.preRegistrationEndDate || countdownTarget;
+    const preRegistrationBegin = data.preRegistrationStartDate;
+    if (countdownTarget) {
+      bdcWritePreRegCountdown(countdownTarget, registrationBegin, preRegistrationBegin);
+      setInterval(() => {
+        bdcWritePreRegCountdown(countdownTarget, registrationBegin, preRegistrationBegin);
+      }, 1000);
+    }
+  } else {
+    // Default: show the create-account / registration form.
+    bdcSetDisplayAll(soonEls, "none");
+    bdcSetDisplayAll(preRegistrationEls, "none");
+    bdcSetDisplayAll(registrationEls, "grid");
+  }
+
+  // State resolved — drop the loader so the chosen block can render.
+  bdcResolveCheckoutGuard();
+}
+
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", bdcInitCheckoutState);
+} else {
+  bdcInitCheckoutState();
+}
+
+// Start the rate request now (logged in or out); paint once the DOM is ready
+bdcFetchInvoiceRates();
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", () => {
+    bdcFetchInvoiceRates().then(bdcRenderInvoiceRates);
+  });
+} else {
+  bdcFetchInvoiceRates().then(bdcRenderInvoiceRates);
 }

@@ -30,7 +30,7 @@ class DDInvoices {
     // Fetches data from the specified API endpoint
     async fetchData(endpoint) {
         try {
-            const response = await fetch(`${this.baseUrl}${endpoint}`);
+            const response = await bdcFetch(`${this.baseUrl}${endpoint}`);
             if (!response.ok) {
                 throw new Error("Network response was not ok");
             }
@@ -316,8 +316,9 @@ class DDInvoices {
             "paymentId": this.$studentDetail.uniqueIdentification,
             "paymentLinkId": paymentLinkId,
             "memberId": this.webflowMemberId,
-            "successUrl": encodeURI("https://www.debatedrills.com/payment-confirmation?programName=" + title),
-            "cancelUrl": "https://www.debatedrills.com/invoices" ,
+            // Prod / staging host from current page (was debatedrills.com)
+            "successUrl": encodeURI(window.location.origin + "/payment-confirmation?programName=" + title),
+            "cancelUrl": window.location.origin + "/invoices",
         }
         var xhr = new XMLHttpRequest()
         var $this = this;
