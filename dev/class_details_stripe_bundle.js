@@ -3614,15 +3614,19 @@ class classDetailsStripe extends parentLogin {
     }
   }
   updateCheckOutData(checkoutData) {
-    var localCheckoutData = localStorage.getItem('checkOutData');
-    if (checkoutData != null && localCheckoutData != null) {
-      checkoutData = {
-        ...JSON.parse(localCheckoutData),
-        ...checkoutData
+    try {
+      var localCheckoutData = localStorage.getItem('checkOutData');
+      if (checkoutData != null && localCheckoutData != null) {
+        checkoutData = {
+          ...JSON.parse(localCheckoutData),
+          ...checkoutData
+        }
       }
+      localStorage.setItem("checkOutData", JSON.stringify(checkoutData));
+      this.persistSemesterCart();
+    } catch (e) {
+      console.warn("Failed to update checkout data:", e);
     }
-    localStorage.setItem("checkOutData", JSON.stringify(checkoutData));
-    this.persistSemesterCart();
   }
 
   // Keeps the latest semester checkout available for the header cart.
@@ -3632,13 +3636,49 @@ class classDetailsStripe extends parentLogin {
       var raw = localStorage.getItem("checkOutData");
       if (!raw) return;
       var data = JSON.parse(raw);
-      if (!data || !data.levelId) return;
+      if (!data || typeof data !== "object" || !data.levelId) return;
       data.cartType = "semester";
       data.checkoutPath = window.location.pathname;
       if (!data.createdOn) data.createdOn = new Date().toISOString();
       localStorage.setItem("semesterCartData", JSON.stringify(data));
+      this.saveSemesterCartUpdate();
     } catch (e) {
       console.warn("Failed to save semester cart:", e);
+    }
+  }
+
+  // Saves location, class time, and add-ons before pay so another device can
+  // rebuild the header cart from the API. successUrl is omitted on purpose:
+  // the cart-save route runs only when cartUpdate is true and successUrl is empty.
+  saveSemesterCartUpdate() {
+    clearTimeout(this._cartUpdateTimer);
+    this._cartUpdateTimer = setTimeout(() => this.postSemesterCartUpdate(), 250);
+  }
+
+  postSemesterCartUpdate() {
+    try {
+      var data = null;
+      try {
+        data = JSON.parse(localStorage.getItem("checkOutData") || "null");
+      } catch (e) {
+        return;
+      }
+      var checkoutId = data?.checkoutData?.checkoutId;
+      if (!checkoutId || !window.BDC_API?.paymentCheckout || typeof bdcFetch !== "function") return;
+      var payload = { checkoutId: checkoutId, cartUpdate: true };
+      if (data.location) payload.location = data.location;
+      if (data.classUniqueId) payload.classUniqueId = data.classUniqueId;
+      if (Array.isArray(data.upsellProgramIds)) payload.upsellProgramIds = data.upsellProgramIds;
+      if (!payload.location && !payload.classUniqueId && !payload.upsellProgramIds) return;
+      bdcFetch(`${window.BDC_API.paymentCheckout}checkoutUrlForStandard`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      }).catch(function (error) {
+        console.warn("Failed to save semester cart choices:", error);
+      });
+    } catch (e) {
+      console.warn("Failed to save semester cart choices:", e);
     }
   }
 

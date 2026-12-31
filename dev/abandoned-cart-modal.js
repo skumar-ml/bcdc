@@ -2,7 +2,7 @@
 
 Purpose: Displays a modal to prompt users to recover abandoned checkout carts. Validates cart age, program start dates, and respects user dismissal preferences before showing the modal. Also fills the header cart with the latest semester and summer checkouts.
 
-Brief Logic: Checks localStorage or fetches cart data from API. Validates that cart is older than configured hours but less than 5 months, program hasn't started, and 7-day cooldown period has passed. If all conditions pass, displays modal. The header cart reads semesterCartData and summerCartData so both recent carts can show together.
+Brief Logic: Checks localStorage or fetches cart data from API. Validates that cart is older than configured hours but less than 5 months, program hasn't started, and 7-day cooldown period has passed. If all conditions pass, displays modal. The header cart reads semesterCartData and summerCartData, then asks the API so a purchased cart that now returns empty is cleared from localStorage.
 
 Are there any dependent JS files: No
 
@@ -48,7 +48,12 @@ class AbandonedCartModal {
         if(!cartData){
             return false;
         }
-        var data = JSON.parse(cartData)
+        var data = null;
+        try {
+            data = typeof cartData === "string" ? JSON.parse(cartData) : cartData;
+        } catch (e) {
+            return false;
+        }
         if(!data){
             return false;
         }
@@ -87,44 +92,58 @@ class AbandonedCartModal {
     }
     
     $this.expireStaleSemesterCart();
-    const cartData = localStorage.getItem("checkOutData");
+    var cartData = localStorage.getItem("checkOutData");
     var is_selling_started = cartData ? $this.checkSellingSession(cartData) : true;
-    if(cartData && !is_selling_started){
-        $this.syncHeaderCartsFromCheckout();
-        $this.displayCartMenuData();
-        return;
+    if (cartData && !is_selling_started) {
+      cartData = localStorage.getItem("checkOutData");
     }
     $this.syncHeaderCartsFromCheckout();
-    if (cartData) {
-      $this.displayCartMenuData()
-      const parsedCartData = JSON.parse(cartData);
-      if (parsedCartData.createdOn && parsedCartData.levelId) {
-        $this.checkAndDisplayModals(parsedCartData).then((result) => {
-          $this.openModal();
-          $this.addLinkTOViewCartBtn();
-        }).catch((error) => {
-          console.error("Error displaying modal:", error);
-        });
-      }
-    }else {
-      this.fetchCartDataFromAPI()
-      .then((data) => {
-        if (data.createdOn) {
-          localStorage.setItem("checkOutData", JSON.stringify(data));
-          $this.syncHeaderCartsFromCheckout();
-          $this.displayCartMenuData()
-          return $this.checkAndDisplayModals(data);
-        }else{
-          return Promise.reject("No createdOn found in the response.");
-        }
-      }).then((result) => {
+    try {
+      $this.displayCartMenuData();
+    } catch (e) {
+      console.error("Error displaying cart menu:", e);
+    }
+
+    var popupData = $this.getPopupCheckoutData();
+    if (popupData?.createdOn && popupData?.levelId && is_selling_started) {
+      $this.checkAndDisplayModals(popupData).then(() => {
         $this.openModal();
         $this.addLinkTOViewCartBtn();
       }).catch((error) => {
-        $this.displayCartMenuData();
-        console.error("Error fetching cart data:", error);
+        console.error("Error displaying modal:", error);
       });
     }
+
+    // Checkout pages keep a local cart that the API may not have saved yet.
+    // Other pages ask the API so a completed purchase can clear leftover carts.
+    if ($this.isCheckoutPage() && cartData && is_selling_started && !$this.missingHeaderCartKey()) {
+      return;
+    }
+
+    this.fetchCartDataFromAPI()
+      .then((data) => {
+        $this.applyApiCartResponse(data);
+        if (!localStorage.getItem("checkOutData") && data?.createdOn) {
+          try {
+            localStorage.setItem("checkOutData", JSON.stringify(data));
+            $this.syncHeaderCartsFromCheckout();
+          } catch (e) {
+            console.warn("Failed to save API checkout:", e);
+          }
+        }
+        $this.displayCartMenuData();
+        var fetchedPopupData = $this.getPopupCheckoutData(data);
+        if ((!cartData || !is_selling_started) && fetchedPopupData?.createdOn) {
+          return $this.checkAndDisplayModals(fetchedPopupData);
+        }
+      }).then((result) => {
+        if (!result) return;
+        $this.openModal();
+        $this.addLinkTOViewCartBtn();
+      }).catch((error) => {
+        try { $this.displayCartMenuData(); } catch (e) {}
+        console.error("Error fetching cart data:", error);
+      });
   }
   // Validates cart age and cooldown period before displaying modal
   checkAndDisplayModals(data) {
@@ -175,17 +194,17 @@ class AbandonedCartModal {
 
   // Fetches cart data from API endpoint using member ID
   async fetchCartDataFromAPI() {
-    try {
-      const response = await bdcFetch(
-        `${this.baseUrl}` + "getCheckoutUrlByMemberId/" + this.memberId
-      );
-      if (!response.ok) {
-        throw new Error("Network response was not ok");
-      }
-      return await response.json();
-    } catch (error) {
-      throw error;
+    if (!this.baseUrl || !this.memberId || typeof bdcFetch !== "function") {
+      throw new Error("Cart API is not available");
     }
+    const response = await bdcFetch(
+      `${this.baseUrl}` + "getCheckoutUrlByMemberId/" + this.memberId
+    );
+    if (!response?.ok || typeof response.json !== "function") {
+      throw new Error("Network response was not ok");
+    }
+    const data = await response.json();
+    return data && typeof data === "object" && !Array.isArray(data) ? data : {};
   }
   // Opens the abandoned cart modal by adding show class and setting display
   openModal() {
@@ -213,18 +232,10 @@ class AbandonedCartModal {
   // Adds cart URL link to the view cart button based on stored cart data
   addLinkTOViewCartBtn() {
     const viewCartBtn = document.getElementById("view-cart-btn");
-    const cartData = localStorage.getItem("checkOutData");
-    // Check if cartData is not empty or null before parsing
-    if (cartData) {
-      const parsedCartData = JSON.parse(cartData);
-      // Check if parsedCartData is not empty or null before using it
-      if (parsedCartData && parsedCartData.levelId) {
-        // Convert levelId to lower case and replace spaces with hyphens
-        const baseUrl = window.location.origin;
-        const levelId = parsedCartData.levelId.toLowerCase().replace(/\s+/g, '-');
-        var cart_url = `${baseUrl}/programs/level-${levelId}?returnType=back`;
-        viewCartBtn.href = cart_url;
-      }
+    const parsedCartData = this.getPopupCheckoutData();
+    if (viewCartBtn && parsedCartData?.levelId) {
+        const levelId = String(parsedCartData.levelId).toLowerCase().replace(/\s+/g, '-');
+        viewCartBtn.href = `${window.location.origin}/programs/level-${levelId}?returnType=back`;
     }
     // Add event listener to viewCartBtn
   }
@@ -255,7 +266,11 @@ class AbandonedCartModal {
     var decoded = this.decodeHtmlEntities(data.label);
     if (decoded === data.label) return data;
     data.label = decoded;
-    localStorage.setItem(key, JSON.stringify(data));
+    try {
+      localStorage.setItem(key, JSON.stringify(data));
+    } catch (e) {
+      console.warn("Failed to rewrite cart label:", e);
+    }
     return data;
   }
 
@@ -266,6 +281,91 @@ class AbandonedCartModal {
 
   isSemesterCart(data) {
     return !!(data && data.levelId && (data.firstName || data.studentName));
+  }
+
+  getPopupCheckoutData(source) {
+    var data = source && typeof source === "object" ? source : this.readStoredCart("checkOutData");
+    if (this.isSemesterCart(data)) return data;
+    var semester = data?.semesterCart;
+    if (!this.isSemesterCart(semester)) return null;
+    return Object.assign({}, semester, { createdOn: data.createdOn || semester.createdOn });
+  }
+
+  isValidHeaderCart(cart, type) {
+    if (type === "semester") return this.isSemesterCart(cart);
+    return !!(this.isSummerCart(cart) && (cart?.firstName || cart?.studentName));
+  }
+
+  missingHeaderCartKey() {
+    return !this.isValidHeaderCart(this.readStoredCart("semesterCartData"), "semester")
+      || !this.isValidHeaderCart(this.readStoredCart("summerCartData"), "summer");
+  }
+
+  isCheckoutPage() {
+    var path = window.location.pathname || "";
+    return path.indexOf("/programs/") === 0 || /^\/summer\/[^/?#]+/.test(path);
+  }
+
+  apiHeaderCart(data, type) {
+    var nested = type === "summer" ? data?.summerCart : data?.semesterCart;
+    if (this.isValidHeaderCart(nested, type)) return nested;
+    return this.isValidHeaderCart(data, type) ? data : null;
+  }
+
+  saveApiHeaderCart(key, cart, type) {
+    if (!cart || typeof cart !== "object") return;
+    if (this.isValidHeaderCart(this.readStoredCart(key), type) || !this.isValidHeaderCart(cart, type)) return;
+    if (type === "summer" && cart.label) {
+      cart = Object.assign({}, cart);
+      cart.label = this.decodeHtmlEntities(cart.label);
+    }
+    try {
+      localStorage.setItem(key, JSON.stringify(cart));
+    } catch (e) {
+      console.warn("Failed to save API cart:", e);
+    }
+  }
+
+  // Missing semesterCart or summerCart is the same as null, so one absent cart
+  // does not block the other header card. After purchase the API returns {},
+  // and leftover local carts are removed except on the checkout page itself.
+  applyApiCartResponse(data) {
+    try {
+      if (!data || typeof data !== "object") return;
+      this.syncApiHeaderCart("semesterCartData", this.apiHeaderCart(data, "semester"), "semester");
+      this.syncApiHeaderCart("summerCartData", this.apiHeaderCart(data, "summer"), "summer");
+      if (!this.isCheckoutPage()) this.clearStaleCheckoutData();
+    } catch (e) {
+      console.warn("Failed to apply API carts:", e);
+    }
+  }
+
+  syncApiHeaderCart(key, cart, type) {
+    if (cart) {
+      this.saveApiHeaderCart(key, cart, type);
+      return;
+    }
+    if (this.isCheckoutPage()) return;
+    try {
+      localStorage.removeItem(key);
+    } catch (e) {
+      console.warn("Failed to clear API cart:", e);
+    }
+  }
+
+  clearStaleCheckoutData() {
+    var checkout = this.readStoredCart("checkOutData");
+    if (!checkout) return;
+    var semesterOk = this.isValidHeaderCart(this.readStoredCart("semesterCartData"), "semester");
+    var summerOk = this.isValidHeaderCart(this.readStoredCart("summerCartData"), "summer");
+    var popup = this.getPopupCheckoutData(checkout);
+    if ((!semesterOk && !summerOk) || (popup && !semesterOk) || (this.isSummerCart(checkout) && !summerOk)) {
+      try {
+        localStorage.removeItem("checkOutData");
+      } catch (e) {
+        console.warn("Failed to clear stale checkout:", e);
+      }
+    }
   }
 
   // Copies the active checkout into the matching header-cart key when that key is empty.
@@ -284,19 +384,26 @@ class AbandonedCartModal {
   shouldReplaceSavedCart(key, checkout) {
     var saved = this.readStoredCart(key);
     if (!saved) return true;
+    var type = key === "summerCartData" ? "summer" : "semester";
+    if (this.isValidHeaderCart(saved, type)) {
+      if (!this.isValidHeaderCart(checkout, type) || !saved.createdOn || !checkout?.createdOn) return false;
+      return checkout.createdOn >= saved.createdOn;
+    }
     if (!saved.createdOn) return true;
-    if (!checkout.createdOn) return false;
+    if (!checkout?.createdOn) return false;
     return checkout.createdOn >= saved.createdOn;
   }
 
   studentDisplayName(cart) {
+    if (!cart) return "";
     if (cart.lastName) return ((cart.firstName || "") + " " + cart.lastName).trim();
     if (cart.studentName) return cart.studentName;
     return cart.firstName || "";
   }
 
   locationDisplayName(cart) {
-    var locationId = cart.locationId || (cart.updateData && cart.updateData.locationId);
+    if (!cart) return "";
+    var locationId = cart.locationId || cart.updateData?.locationId;
     if (locationId) {
       var byId = this.locations.find(function (loc) { return loc.locationId === Number(locationId); });
       if (byId) return byId.locationName;
@@ -309,14 +416,14 @@ class AbandonedCartModal {
   }
 
   semesterLevelLabel(cart) {
-    var id = String(cart.levelId || "");
+    var id = String(cart?.levelId || "");
     var special = {
       competitivetrack: "Competitive Track",
       customizedtrack: "Customized Track",
       worldschools: "World Schools"
     };
     if (special[id.toLowerCase()]) return special[id.toLowerCase()];
-    if (cart.levelName) return cart.levelName;
+    if (cart?.levelName) return cart.levelName;
     if (/^\d/.test(id)) return "Level " + id;
     return id;
   }
@@ -343,7 +450,7 @@ class AbandonedCartModal {
   }
 
   semesterBundleText(cart) {
-    var programs = Array.isArray(cart.selectedProgram) ? cart.selectedProgram : [];
+    var programs = Array.isArray(cart?.selectedProgram) ? cart.selectedProgram : [];
     var labels = programs.map(function (program) { return program && program.label; }).filter(Boolean);
     if (!labels.length) return "";
     if (labels.length > 1) return "Year-Long Bundle · " + labels.join(" + ");
@@ -353,13 +460,13 @@ class AbandonedCartModal {
   cartCheckoutUrl(cart, type) {
     var baseUrl = window.location.origin;
     if (type === "summer") {
-      var summerPath = cart.checkoutPath || "/summer-camps";
+      var summerPath = cart?.checkoutPath || "/summer-camps";
       return baseUrl + summerPath + (summerPath.indexOf("?") === -1 ? "?" : "&") + "returnType=back";
     }
-    if (cart.checkoutPath && cart.checkoutPath.indexOf("/programs/") === 0) {
+    if (cart?.checkoutPath && cart.checkoutPath.indexOf("/programs/") === 0) {
       return baseUrl + cart.checkoutPath + "?returnType=back";
     }
-    var levelId = String(cart.levelId || "").toLowerCase().replace(/\s+/g, "-");
+    var levelId = String(cart?.levelId || "").toLowerCase().replace(/\s+/g, "-");
     return baseUrl + "/programs/level-" + levelId + "?returnType=back";
   }
 
@@ -409,7 +516,11 @@ class AbandonedCartModal {
     if (checkout) {
       checkout.href = this.cartCheckoutUrl(cart, type);
       checkout.onclick = () => {
-        localStorage.setItem("checkOutData", JSON.stringify(cart));
+        try {
+          localStorage.setItem("checkOutData", JSON.stringify(cart));
+        } catch (e) {
+          console.warn("Failed to restore checkout from cart:", e);
+        }
       };
     }
   }
@@ -457,8 +568,8 @@ class AbandonedCartModal {
     if (!menu) return false;
     var semesterCart = this.readStoredCart("semesterCartData");
     var summerCart = this.cleanStoredCartLabel("summerCartData", this.readStoredCart("summerCartData"));
-    if (!this.isSemesterCart(semesterCart)) semesterCart = null;
-    if (!this.isSummerCart(summerCart) || !(summerCart.firstName || summerCart.studentName)) summerCart = null;
+    if (!this.isValidHeaderCart(semesterCart, "semester")) semesterCart = null;
+    if (!this.isValidHeaderCart(summerCart, "summer")) summerCart = null;
 
     var semesterCard = document.getElementById("semester_card");
     var summerCard = document.getElementById("summer_card");
@@ -483,6 +594,7 @@ class AbandonedCartModal {
 
    // Displays cart information in the menu sidebar with program details and student name
    displayCartMenuData() {
+    try {
     this.expireStaleSemesterCart();
     this.syncHeaderCartsFromCheckout();
     var renderedNewCart = this.renderNewCartMenu();
@@ -495,18 +607,8 @@ class AbandonedCartModal {
         if (!renderedNewCart) console.error("No elements found with data-cart-menu attributes.");
         return;
     }
-    if (!localStorage.getItem("checkOutData")) {
-        noRecordsDivs.forEach(div => div.style.display = "block");
-        cartDataDivs.forEach(div => div.style.display = "none");
-        return;
-    }
-    const checkOutData = JSON.parse(localStorage.getItem("checkOutData"));
+    const checkOutData = this.getPopupCheckoutData();
     if (!checkOutData) {
-        noRecordsDivs.forEach(div => div.style.display = "block");
-        cartDataDivs.forEach(div => div.style.display = "none");
-        return;
-    }
-    if (!(checkOutData.firstName || checkOutData.studentName) || !checkOutData.levelId) {
         noRecordsDivs.forEach(div => div.style.display = "block");
         cartDataDivs.forEach(div => div.style.display = "none");
         return;
@@ -565,7 +667,7 @@ class AbandonedCartModal {
 
     const baseUrl = window.location.origin;
     // convert levelId in lover case and remove spaces
-    const levelId = checkOutData.levelId.toLowerCase().replace(/\s+/g, '-');
+    const levelId = String(checkOutData.levelId).toLowerCase().replace(/\s+/g, '-');
     var cart_url = `${baseUrl}/programs/level-${levelId}?returnType=back`;
 
     const checkoutLinkElements = document.querySelectorAll("[data-cart-menu='checkoutLink']")
@@ -577,7 +679,9 @@ class AbandonedCartModal {
     this.setCartAnimation();
     cartDataDivs.forEach(div => div.style.display = "block");
     noRecordsDivs.forEach(div => div.style.display = "none");
-    
+    } catch (e) {
+      console.error("Error displaying cart menu:", e);
+    }
   }
   // Sets up a repeating animation for the cart icon to draw attention
   setCartAnimation(){

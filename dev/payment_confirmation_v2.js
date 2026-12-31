@@ -38,12 +38,15 @@ class PaymentConfirmation {
         this.cart_page_variant = localStorage.getItem('_ab_test_variant');
         this.memberUrl = site_url +"members/"+ webFlowMemberId;
         this.portal_home = site_url +"portal/home?from=success";
+        // Stripe success URLs send type=Academic or type=Summer, often without
+        // programId/transactionID. Clear the paid cart keys on that return.
+        var paidType = (this.getURLParam('type') || '').toLowerCase();
+        if (paidType === 'academic' || paidType === 'summer' || (this.programId && this.sessionId)) {
+            this._clearCheckoutLocalStorage();
+        }
         if(!this.programId || !this.sessionId){
             return false;
         }
-        // Stripe success URL has programId + transactionID; wipe checkout state
-        // here so future visits don't prefill stale student fields or cart data.
-        this._clearCheckoutLocalStorage();
         this.eventHandlerForUpSellModal();
         this.displaySupplementaryProgram();
         
