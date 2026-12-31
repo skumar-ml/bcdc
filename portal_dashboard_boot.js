@@ -35,7 +35,15 @@ sidebar symbol on other portal pages.
       var raw = localStorage.getItem("memberstack");
       if (!raw) return null;
       var parsed = JSON.parse(raw);
-      return parsed && parsed.information ? parsed : null;
+      if (!parsed) return null;
+      // 2.0 stores id at the top level; keep the 1.0 information shape pages already read.
+      if (!parsed.information) {
+        parsed.information = Object.assign({}, parsed.customFields || {}, {
+          id: parsed.id || "",
+          email: (parsed.auth && parsed.auth.email) || parsed.email || "",
+        });
+      }
+      return parsed.information && parsed.information.id ? parsed : null;
     } catch (e) {
       return null;
     }
@@ -121,7 +129,7 @@ sidebar symbol on other portal pages.
       window.location.href = window.location.origin + "/log-in";
       return;
     }
-    startPortal(msId, (ms && ms.email) || "");
+    startPortal(msId, (ms && (ms.email || (ms.auth && ms.auth.email) || (ms.information && ms.information.email))) || "");
 
     var firstName = ms.information["first-name"];
     var lastName = ms.information["last-name"];

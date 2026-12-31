@@ -575,11 +575,12 @@ function readBriefsCheckoutMember() {
     try {
         const raw = localStorage.getItem("memberstack");
         const data = raw ? JSON.parse(raw) : null;
-        const info = data && data.information ? data.information : null;
-        if (!info || !info.id) return null;
+        const info = data && (data.information || data.customFields) ? (data.information || data.customFields) : null;
+        const memberId = (info && info.id) || (data && data.id) || "";
+        if (!memberId) return null;
         return {
-            memberId: info.id,
-            accountEmail: data.email || ""
+            memberId: memberId,
+            accountEmail: data.email || (data.auth && data.auth.email) || ""
         };
     } catch (e) {
         return null;

@@ -7,6 +7,18 @@ Brief Logic: Provides static methods for showing/closing modals, fetching credit
 Are there any dependent JS files: No
 
 */
+if (typeof window.bdcMemberstackLogout !== "function") {
+    window.bdcMemberstackLogout = async function () {
+        // 2.0 first; keep 1.0 logout until that snippet is retired.
+        if (window.$memberstackDom && typeof window.$memberstackDom.logout === "function") {
+            await window.$memberstackDom.logout();
+            return;
+        }
+        if (window.MemberStack && typeof window.MemberStack.logout === "function") {
+            window.MemberStack.logout();
+        }
+    };
+}
 
 class Utils {
     

@@ -1,6 +1,6 @@
 /*
 
-Purpose: Lightweight membership verifier that hits the checkMemberExists API and fills status fields to verify member existence across MongoDB, Memberstack, and Webflow.
+Purpose: Lightweight membership verifier that hits the checkMemberExists API and fills status fields for MongoDB and Memberstack. exists_in_webflow stays in the response as false.
 
 Brief Logic: Calls checkMemberExists API with Webflow member ID to verify member existence across different systems. Updates status fields in UI based on verification results.
 

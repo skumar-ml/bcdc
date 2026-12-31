@@ -42,14 +42,74 @@ Are there any dependent JS files: No (exposes window.BDCAuth, window.getMemberst
     }
 
     /**
-     * Read the Memberstack 1.0 session JWT from the __ms cookie.
-     * Returns null when the member is logged out, matching the current Webflow helper.
+     * Read the Memberstack session JWT.
+     * 2.0 keeps it in $memberstackDom / localStorage _ms-mid; 1.0 still uses the __ms cookie.
      * @returns {string|null}
      */
     function getMemberstackToken() {
+        try {
+            var api = global.$memberstackDom || global.$memberstack;
+            if (api && typeof api.getMemberCookie === "function") {
+                var cookieToken = api.getMemberCookie();
+                if (cookieToken && typeof cookieToken.then !== "function") return cookieToken;
+            }
+        } catch (e) {}
+        try {
+            var storedMid = global.localStorage.getItem("_ms-mid");
+            if (storedMid) return storedMid;
+        } catch (e) {}
         var cookie = (global.document && global.document.cookie) || "";
         var match = cookie.match(/(?:^|;\s*)__ms=([^;]+)/);
+        if (match) return decodeURIComponent(match[1]);
+        match = cookie.match(/(?:^|;\s*)_ms-mid=([^;]+)/);
         return match ? decodeURIComponent(match[1]) : null;
+    }
+
+    /** Member id from either the 1.0 information blob or a 2.0 member object. */
+    function storedMemberId(stored) {
+        if (!stored) return "";
+        return String((stored.information && stored.information.id) || stored.id || "");
+    }
+
+    /**
+     * Keep localStorage.memberstack readable by pages that still expect information.id.
+     * 2.0 members store email on auth.email and names on customFields.
+     */
+    function persistMemberstackCompat(member) {
+        if (!member || !member.id) return;
+        var custom = member.customFields || member.custom_fields || {};
+        var email = (member.auth && member.auth.email) || member.email || (member.information && member.information.email) || "";
+        var information = Object.assign({}, custom, member.information || {}, {
+            id: member.id,
+            email: email,
+        });
+        var compat = Object.assign({}, member, {
+            id: member.id,
+            email: email,
+            information: information,
+        });
+        try {
+            global.localStorage.setItem("memberstack", JSON.stringify(compat));
+        } catch (e) {}
+    }
+
+    function syncMemberstackSession() {
+        var api = global.$memberstackDom || global.$memberstack;
+        if (!api || typeof api.getCurrentMember !== "function") return;
+        api.getCurrentMember().then(function (result) {
+            var member = result && (result.data || result);
+            if (member && member.id) persistMemberstackCompat(member);
+        }).catch(function () {});
+    }
+
+    function logoutMemberstack() {
+        var api = global.$memberstackDom || global.$memberstack;
+        if (api && typeof api.logout === "function") {
+            return api.logout();
+        }
+        if (global.MemberStack && typeof global.MemberStack.logout === "function") {
+            global.MemberStack.logout();
+        }
     }
 
     /**
@@ -218,7 +278,9 @@ Are there any dependent JS files: No (exposes window.BDCAuth, window.getMemberst
             var tokenId = String(claims.id || claims.memberId || "");
             if (!tokenId || !(claims.exp * 1000 > Date.now())) return "";
             var stored = JSON.parse(global.localStorage.getItem("memberstack") || "null");
-            var storedId = stored && stored.information ? String(stored.information.id || "") : "";
+            var storedId = storedMemberId(stored);
+            // 2.0 may persist the member after Head runs; the JWT id is enough then.
+            if (!storedId) return tokenId;
             return tokenId === storedId ? tokenId : "";
         } catch (e) {
             return "";
@@ -355,7 +417,16 @@ Are there any dependent JS files: No (exposes window.BDCAuth, window.getMemberst
         isStaging: global.isStaging,
         loadCheckoutProfiles: loadProfiles,
         rememberPreRegistration: rememberPreRegistration,
+        logout: logoutMemberstack,
+        persistMember: persistMemberstackCompat,
     };
+    global.bdcMemberstackLogout = logoutMemberstack;
+
+    if (global.$memberstackReady) {
+        syncMemberstackSession();
+    } else if (global.document) {
+        global.document.addEventListener("memberstack.ready", syncMemberstackSession, { once: true });
+    }
 
     installSummerOverviewGuard();
     try {

@@ -1401,8 +1401,8 @@ class PaymentHistory {
             try {
                 const raw = localStorage.getItem("memberstack");
                 const ms = raw ? JSON.parse(raw) : null;
-                memberId = (ms && ms.information && ms.information.id) || "";
-                accountEmail = accountEmail || (ms && ms.email) || "";
+                memberId = (ms && ((ms.information && ms.information.id) || ms.id)) || "";
+                accountEmail = accountEmail || (ms && (ms.email || (ms.auth && ms.auth.email))) || "";
             } catch (e) {
                 console.warn("PaymentHistory: memberstack unreadable", e);
             }
