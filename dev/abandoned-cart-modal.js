@@ -2,7 +2,7 @@
 
 Purpose: Displays a modal to prompt users to recover abandoned checkout carts. Validates cart age, program start dates, and respects user dismissal preferences before showing the modal. Also fills the header cart with the latest semester and summer checkouts.
 
-Brief Logic: Checks localStorage or fetches cart data from API. Validates that cart is older than configured hours but less than 5 months, program hasn't started, and 7-day cooldown period has passed. If all conditions pass, displays modal. The header cart reads semesterCartData and summerCartData, and asks the API for either cart when that key is missing.
+Brief Logic: Checks localStorage or fetches cart data from API. Validates that cart is older than configured hours but less than 5 months, program hasn't started, and 7-day cooldown period has passed. If all conditions pass, displays modal. The header cart reads semesterCartData and summerCartData, then asks the API so a purchased cart that now returns empty is cleared from localStorage.
 
 Are there any dependent JS files: No
 
@@ -114,8 +114,9 @@ class AbandonedCartModal {
       });
     }
 
-    // Header cards use the two cart keys, so fetch when either one is missing.
-    if (cartData && is_selling_started && !$this.missingHeaderCartKey()) {
+    // Checkout pages keep a local cart that the API may not have saved yet.
+    // Other pages ask the API so a completed purchase can clear leftover carts.
+    if ($this.isCheckoutPage() && cartData && is_selling_started && !$this.missingHeaderCartKey()) {
       return;
     }
 
@@ -300,6 +301,17 @@ class AbandonedCartModal {
       || !this.isValidHeaderCart(this.readStoredCart("summerCartData"), "summer");
   }
 
+  isCheckoutPage() {
+    var path = window.location.pathname || "";
+    return path.indexOf("/programs/") === 0 || /^\/summer\/[^/?#]+/.test(path);
+  }
+
+  apiHeaderCart(data, type) {
+    var nested = type === "summer" ? data?.summerCart : data?.semesterCart;
+    if (this.isValidHeaderCart(nested, type)) return nested;
+    return this.isValidHeaderCart(data, type) ? data : null;
+  }
+
   saveApiHeaderCart(key, cart, type) {
     if (!cart || typeof cart !== "object") return;
     if (this.isValidHeaderCart(this.readStoredCart(key), type) || !this.isValidHeaderCart(cart, type)) return;
@@ -315,14 +327,44 @@ class AbandonedCartModal {
   }
 
   // Missing semesterCart or summerCart is the same as null, so one absent cart
-  // does not block the other header card.
+  // does not block the other header card. After purchase the API returns {},
+  // and leftover local carts are removed except on the checkout page itself.
   applyApiCartResponse(data) {
     try {
       if (!data || typeof data !== "object") return;
-      this.saveApiHeaderCart("semesterCartData", data.semesterCart, "semester");
-      this.saveApiHeaderCart("summerCartData", data.summerCart, "summer");
+      this.syncApiHeaderCart("semesterCartData", this.apiHeaderCart(data, "semester"), "semester");
+      this.syncApiHeaderCart("summerCartData", this.apiHeaderCart(data, "summer"), "summer");
+      if (!this.isCheckoutPage()) this.clearStaleCheckoutData();
     } catch (e) {
       console.warn("Failed to apply API carts:", e);
+    }
+  }
+
+  syncApiHeaderCart(key, cart, type) {
+    if (cart) {
+      this.saveApiHeaderCart(key, cart, type);
+      return;
+    }
+    if (this.isCheckoutPage()) return;
+    try {
+      localStorage.removeItem(key);
+    } catch (e) {
+      console.warn("Failed to clear API cart:", e);
+    }
+  }
+
+  clearStaleCheckoutData() {
+    var checkout = this.readStoredCart("checkOutData");
+    if (!checkout) return;
+    var semesterOk = this.isValidHeaderCart(this.readStoredCart("semesterCartData"), "semester");
+    var summerOk = this.isValidHeaderCart(this.readStoredCart("summerCartData"), "summer");
+    var popup = this.getPopupCheckoutData(checkout);
+    if ((!semesterOk && !summerOk) || (popup && !semesterOk) || (this.isSummerCart(checkout) && !summerOk)) {
+      try {
+        localStorage.removeItem("checkOutData");
+      } catch (e) {
+        console.warn("Failed to clear stale checkout:", e);
+      }
     }
   }
 
