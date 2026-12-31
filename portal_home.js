@@ -16,10 +16,18 @@ document.addEventListener("DOMContentLoaded", function () {
 
   var webflowMemberId =
     window.globalMemberId ||
-    (memberstackData.information && memberstackData.information.id);
+    (memberstackData.information && memberstackData.information.id) ||
+    memberstackData.id;
   if (!webflowMemberId) {
     window.location.href = window.location.origin + "/log-in";
     return;
+  }
+  // 2.0 members have no information blob until bdc-auth writes the compat shape.
+  if (!memberstackData.information) {
+    memberstackData.information = {
+      id: webflowMemberId,
+      email: (memberstackData.auth && memberstackData.auth.email) || memberstackData.email || "",
+    };
   }
 
   var memberPageUrl = window.location.origin + "/portal/dashboard";

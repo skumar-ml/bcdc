@@ -34,7 +34,8 @@ document.addEventListener("DOMContentLoaded", function () {
   try {
     var raw = localStorage.getItem("memberstack");
     if (!raw) return;
-    var info = JSON.parse(raw).information || {};
+    var stored = JSON.parse(raw);
+    var info = stored.information || stored.customFields || {};
     var firstName = info["first-name"];
     var lastName = info["last-name"];
     if (!firstName || !lastName) return;
@@ -146,7 +147,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       if (!memberstack) return null;
 
       const memberstackData = JSON.parse(memberstack);
-      return window.globalMemberId || memberstackData?.information?.id || null;
+      return window.globalMemberId || memberstackData?.information?.id || memberstackData?.id || null;
     } catch (error) {
       console.error("Failed to read memberstack data", error);
       return null;

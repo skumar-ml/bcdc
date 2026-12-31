@@ -12,14 +12,15 @@ Are there any dependent JS files: bdc-auth.js, utils.js, class_details_stripe_bu
     try {
       var raw = localStorage.getItem("memberstack");
       var data = raw ? JSON.parse(raw) : null;
-      var info = data && data.information ? data.information : null;
-      if (!info || !info.id) return null;
+      var info = data && (data.information || data.customFields) ? (data.information || data.customFields) : null;
+      var memberId = (info && info.id) || (data && data.id) || "";
+      if (!memberId) return null;
       return {
-        id: info.id,
-        email: data.email || "",
-        firstName: info["first-name"] || "",
-        lastName: info["last-name"] || "",
-        accountType: info["account-type"] || "",
+        id: memberId,
+        email: data.email || (data.auth && data.auth.email) || "",
+        firstName: (info && info["first-name"]) || "",
+        lastName: (info && info["last-name"]) || "",
+        accountType: (info && info["account-type"]) || "",
       };
     } catch (e) {
       return null;

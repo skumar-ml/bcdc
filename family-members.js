@@ -106,7 +106,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       if (!memberstack) return null;
 
       const memberstackData = JSON.parse(memberstack);
-      return window.globalMemberId || memberstackData?.information?.id || null;
+      return window.globalMemberId || memberstackData?.information?.id || memberstackData?.id || null;
     } catch (error) {
       console.error("Failed to read memberstack data", error);
       return null;

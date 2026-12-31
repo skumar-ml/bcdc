@@ -186,8 +186,10 @@ class parentLogin {
     };
     localStorage.setItem("selectedParentData", JSON.stringify(parentData));
     
-    // Logout from MemberStack
-    if (window.MemberStack && typeof window.MemberStack.logout === "function") {
+    // Logout from MemberStack 2.0, with 1.0 fallback.
+    if (typeof bdcMemberstackLogout === "function") {
+      bdcMemberstackLogout();
+    } else if (window.MemberStack && typeof window.MemberStack.logout === "function") {
       window.MemberStack.logout();
     } else {
       console.warn("MemberStack.logout() is not available");
@@ -221,8 +223,10 @@ class parentLogin {
           localStorage.removeItem("selectedParentData");
         }
         
-        // Logout from MemberStack
-        if (window.MemberStack && typeof window.MemberStack.logout === "function") {
+        // Logout from MemberStack 2.0, with 1.0 fallback.
+        if (typeof bdcMemberstackLogout === "function") {
+          bdcMemberstackLogout();
+        } else if (window.MemberStack && typeof window.MemberStack.logout === "function") {
           window.MemberStack.logout();
         } else {
           console.warn("MemberStack.logout() is not available");
@@ -5142,7 +5146,7 @@ function bdcGetLoggedInMemberId() {
     const raw = localStorage.getItem("memberstack");
     if (!raw) return null;
     const data = JSON.parse(raw);
-    return (data && data.information && data.information.id) || null;
+    return (data && ((data.information && data.information.id) || data.id)) || null;
   } catch (e) {
     return null;
   }
