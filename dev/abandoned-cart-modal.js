@@ -131,7 +131,7 @@ class AbandonedCartModal {
           }
         }
         $this.displayCartMenuData();
-        // Keep the existing modal on the top-level semester fields.
+        // Keep the previous popup on top-level checkOutData fields.
         if ((!cartData || !is_selling_started) && data?.createdOn) {
           return $this.checkAndDisplayModals(data);
         }
@@ -625,7 +625,7 @@ class AbandonedCartModal {
 
     const baseUrl = window.location.origin;
     // convert levelId in lover case and remove spaces
-    const levelId = checkOutData.levelId.toLowerCase().replace(/\s+/g, '-');
+    const levelId = String(checkOutData.levelId).toLowerCase().replace(/\s+/g, '-');
     var cart_url = `${baseUrl}/programs/level-${levelId}?returnType=back`;
 
     const checkoutLinkElements = document.querySelectorAll("[data-cart-menu='checkoutLink']")
